@@ -6,7 +6,8 @@ private/
 verification/
 dist/
 node_modules/
-tests/
+tests/*
+!tests/postgres.test.mjs
 YORU-certificate.cer
 connection.txt
 public-url.txt

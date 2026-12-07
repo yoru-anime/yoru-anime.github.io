@@ -1,4 +1,5 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 
 if (process.env.VERCEL === '1') {
   const { createAccountDatabase } = await import('../lib/account-database.mjs');
@@ -12,8 +13,13 @@ if (process.env.VERCEL === '1') {
     });
     console.log('Verified production database TLS, repeated queries and transactions.');
   } finally { await database.close(); }
+  execFileSync(process.execPath, ['--test', 'tests/postgres.test.mjs'], {
+    stdio: 'inherit',
+    env: { ...process.env, YORU_TEST_POSTGRES_URL: process.env.YORU_DATABASE_URL },
+  });
 }
 
-// The API entry serves only explicit public assets. An empty static directory
-// prevents Vercel from publishing source files or the raw HTML template.
+// Vercel requires a nonempty static directory. Publish only a crawler policy;
+// the API entry serves the application without exposing its raw HTML template.
 await mkdir(new URL('../dist/vercel-public/', import.meta.url), { recursive: true });
+await writeFile(new URL('../dist/vercel-public/robots.txt', import.meta.url), 'User-agent: *\nDisallow: /\n');

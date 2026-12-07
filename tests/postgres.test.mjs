@@ -7,11 +7,12 @@ import { createAccountDatabase } from '../lib/account-database.mjs';
 
 const databaseUrl = process.env.YORU_TEST_POSTGRES_URL;
 test('PostgreSQL preserves secure accounts across instances and prevents concurrent collection overwrites', { skip: !databaseUrl }, async t => {
-  const db = await createAccountDatabase(null, { databaseUrl });
+  const db = await createAccountDatabase(null, { databaseUrl, initialize: false });
   const first = await createAccounts(null, { databaseUrl, initializeDatabase: false, frontendOrigin: 'https://yoru-anime.github.io' });
   const second = await createAccounts(null, { databaseUrl, initializeDatabase: false, frontendOrigin: 'https://yoru-anime.github.io' });
   const username = `pg_${randomBytes(6).toString('hex')}`;
   const password = randomBytes(24).toString('hex');
+  const testAddress = `198.18.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
   let userId;
   t.after(async () => {
     if (userId) await db.query('DELETE FROM users WHERE id=$1 AND username=$2', userId, username);
@@ -20,7 +21,7 @@ test('PostgreSQL preserves secure accounts across instances and prevents concurr
   const call = async (accounts, route, body, options = {}) => {
     const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
     req.method = options.method || (body ? 'POST' : 'GET');
-    req.socket = { encrypted: true, remoteAddress: '198.51.100.24' };
+    req.socket = { encrypted: true, remoteAddress: testAddress };
     req.headers = { host: 'yoru-api.vercel.app', origin: 'https://yoru-anime.github.io', 'content-type': 'application/json', 'x-yoru-request': '1', cookie: options.cookie?.split(';')[0], 'x-csrf-token': options.csrf, ...options.headers };
     const headers = {};
     let result;
