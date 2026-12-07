@@ -23,7 +23,7 @@ try {
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await page.evaluate(() => document.fonts.check('16px Onest')), true);
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), '16px');
-  assert.doesNotMatch(await page.locator('body').innerText(), /AnimeVost|AniDUB/);
+  assert.doesNotMatch(await page.locator('body').innerText(), /AnimeVost/);
   await snapshot('v2-desktop-home.png');
   const allowed = (await context.request.get(`${base}/`)).headers()['content-security-policy'];
   assert.match(allowed, /frame-src 'none'/);
@@ -32,7 +32,7 @@ try {
     assert.equal((await context.request.get(`${base}/data/release/${provider}-old-title`)).status(), 410);
   }
   assert.equal((await context.request.get(`${base}/data/embed-status?alias=old&episode=1`)).status(), 404);
-  check('Onest typography and AniLibria-only routes, UI and CSP');
+  check('Onest typography, canonical catalog routes and CSP without embedded players');
 
   await page.goto(`${base}/#/watch/sousou-no-frieren?episode=1`, { waitUntil: 'domcontentloaded' });
   await page.locator('#anime-video').waitFor();

@@ -134,6 +134,12 @@ try {
   assert.ok(playback.width >= 1280 && playback.audio > 0 && playback.frames > 0 && !playback.controls);
   report.playback = playback;
   check('The Pages player decodes real AniLibria 720p video and audio through the backend');
+  if (process.env.YORU_TEST_VOICES === '1') {
+    await page.waitForFunction(() => state.player.voices?.voices.some(v => v.provider === 'dreamcast'), null, {timeout:60000});
+    await page.locator('#voice-select').selectOption('dreamcast');
+    await page.waitForFunction(() => state.player.provider === 'dreamcast' && !state.player.loading && state.player.video.readyState >= 3 && state.player.video.webkitAudioDecodedByteCount > 0, null, {timeout:90000});
+    check('Dream Cast decodes real video and audio through the separate backend');
+  }
   await page.evaluate(() => { state.player.video.currentTime = 37; });
   await page.waitForFunction(() => state.player.video.currentTime > 38, null, { timeout: 30000 });
   await page.evaluate(() => state.player.video.pause());
@@ -145,6 +151,12 @@ try {
   await other.locator('.account-banner').waitFor();
   assert.ok(await other.evaluate(() => state.library.history['sousou-no-frieren'].position >= 37));
   check('Quality changes preserve paused position and viewing history syncs to another device');
+  if (process.env.YORU_TEST_VOICES === '1') {
+    assert.equal(await other.evaluate(() => state.library.history['sousou-no-frieren'].release.provider), 'dreamcast');
+    await other.goto(`${site}/#/watch/sousou-no-frieren?episode=1`);
+    await other.waitForFunction(() => state.player?.provider === 'dreamcast' && !state.player.loading && state.player.video.readyState >= 3 && state.player.video.currentTime >= 37 && state.player.video.webkitAudioDecodedByteCount > 0, null, {timeout:90000});
+    check('A second device restores the account’s selected studio and playback position');
+  }
   await page.goto(`${site}/#/`);
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: width < 500 ? 844 : 1000 });

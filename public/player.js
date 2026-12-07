@@ -41,7 +41,8 @@ function watchMarkup(release) {
           </div>
         </div>
       </div>
-      <div class="player-toolbar"><span class="player-dub"><span class="online-dot"></span>Озвучка AniLibria</span><span class="player-toolbar-note">Смотри в своём ритме</span><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
+      <div class="player-toolbar"><label class="voice-label">${icon('headphones')}<span>Озвучка</span><select class="quality-select voice-select" id="voice-select" aria-label="Студия озвучки"><option value="anilibria">AniLibria</option></select></label><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
+      <p class="voice-status" id="voice-status" role="status">Ищем озвучки Студийной Банды, Dream Cast и AniDUB…</p>
       <h1 class="player-title">${escapeHTML(release.name)}</h1><p class="episode-subtitle" id="episode-subtitle"></p>
       <div class="watch-actions">
         <button class="button secondary" type="button" data-action="previous-episode" id="previous-episode">${icon('chevron-left')}Предыдущая</button>
@@ -54,6 +55,78 @@ function watchMarkup(release) {
     </section>
     <aside class="episode-playlist" aria-label="Список серий"><div class="playlist-head"><div><p class="eyebrow">ПРОДОЛЖАЕМ ИСТОРИЮ</p><h2>Серии</h2></div><span>${release.episodes.length}</span></div><div class="playlist-scroll">${release.episodes.map(episode => `<button class="playlist-episode" type="button" data-action="episode" data-episode="${episode.number}" aria-label="Серия ${episode.number}. ${escapeHTML(episode.name)}"${!episodeAvailable(episode) ? ' disabled' : ''}><span class="playlist-index">${String(episode.number).padStart(2, '0')}</span>${episode.preview ? `<img class="playlist-preview" src="${escapeHTML(episode.preview)}" alt="" loading="lazy">` : ''}<span class="playlist-copy"><strong>${escapeHTML(episode.name)}</strong><small>Серия ${episode.number} · ${Math.ceil(episode.duration / 60)} мин</small></span></button>`).join('')}</div></aside>
   </div>`;
+}
+
+const VOICE_LABELS = { anilibria: 'AniLibria', studioband: 'Студийная Банда', dreamcast: 'Dream Cast', anidub: 'AniDUB' };
+
+function voiceEpisodes(player = state.player) {
+  if (!player) return [];
+  if (player.provider === 'anilibria') return player.release.episodes.filter(episodeAvailable);
+  const numbers = player.voices?.voices.find(voice => voice.provider === player.provider)?.episodes || [];
+  return player.release.episodes.filter(episode => numbers.includes(episode.number));
+}
+
+function paintVoices(player) {
+  if (state.player !== player || !player.episode) return;
+  const select = $('#voice-select');
+  const current = player.episode.number;
+  select.innerHTML = Object.entries(VOICE_LABELS).map(([provider, label]) => {
+    const voice = player.voices?.voices.find(item => item.provider === provider);
+    const available = provider === 'anilibria' ? episodeAvailable(player.release.episodes.find(e => e.number === current)) : voice?.episodes.includes(current);
+    const unavailable = player.voices?.unavailable.find(item => item.provider === provider);
+    const note = available ? '' : unavailable?.reason === 'unreachable' ? ' · источник не отвечает' : voice ? ' · нет этой серии' : player.voices ? ' · не найдена' : ' · ищем…';
+    return `<option value="${provider}"${provider === player.provider ? ' selected' : ''}${!available ? ' disabled' : ''}>${escapeHTML(label + note)}</option>`;
+  }).join('');
+  const available = voiceEpisodes(player);
+  const index = available.findIndex(e => e.number === current);
+  $('#previous-episode').disabled = index <= 0;
+  $('#next-episode').disabled = index < 0 || index >= available.length - 1;
+  $('[data-action="player-next"]').disabled = $('#next-episode').disabled;
+  $$('.playlist-episode').forEach(button => { button.disabled = !available.some(e => e.number === Number(button.dataset.episode)); });
+  player.video.setAttribute('aria-label', `Аниме в озвучке ${VOICE_LABELS[player.provider]}`);
+}
+
+async function loadPlayerVoices(player, preferred = 'anilibria') {
+  const lookup = player.voiceLookup = (player.voiceLookup || 0) + 1;
+  const output = $('#voice-status');
+  try {
+    const result = await request(`/data/voices/${encodeURIComponent(player.release.alias)}`, { timeout: 55_000, attempts: 1 });
+    if (state.player !== player || player.voiceLookup !== lookup) return;
+    player.voices = result;
+    paintVoices(player);
+    const found = result.voices.length - 1;
+    output.textContent = found ? `Доступно студий: ${result.voices.length}. Выбирай озвучку в своём ритме.` : 'Для этого аниме пока найдена озвучка AniLibria.';
+    if (result.unavailable.some(item => item.reason === 'unreachable')) {
+      output.textContent += ' Часть источников не ответила.';
+      const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.action = 'retry-voices'; retry.textContent = 'Проверить ещё раз'; output.append(' ', retry);
+    }
+    const voice = result.voices.find(item => item.provider === preferred && item.episodes.includes(player.episode.number));
+    if (preferred !== 'anilibria' && voice && player.awaitingVoice && !player.voiceChanged) await selectEpisode(player.episode.number, { provider: preferred, ...player.playback });
+    else if (preferred !== 'anilibria' && !voice && !player.voiceChanged) {
+      toast(`${VOICE_LABELS[preferred] || 'Сохранённая озвучка'} сейчас недоступна для этой серии. Выбрана AniLibria.`);
+      if (state.player === player && player.awaitingVoice) selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+    }
+  } catch {
+    if (state.player !== player || player.voiceLookup !== lookup) return;
+    output.innerHTML = 'Не удалось проверить другие озвучки. <button type="button" data-action="retry-voices">Повторить поиск</button>';
+    if (preferred !== 'anilibria' && player.awaitingVoice && !player.voiceChanged) {
+      toast('Сохранённую озвучку сейчас не удалось загрузить. Выбрана AniLibria.');
+      selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+    }
+  }
+}
+
+async function switchVoice(provider) {
+  const player = state.player;
+  if (!player?.episode || provider === player.provider && !player.awaitingVoice) return;
+  if (provider === 'anilibria' ? !episodeAvailable(player.release.episodes.find(e => e.number === player.episode.number)) : !player.voices?.voices.some(voice => voice.provider === provider && voice.episodes.includes(player.episode.number))) return;
+  const resume = player.loading ? player.playback?.resume || 0 : player.video.currentTime;
+  const playing = player.loading ? player.playback?.playing ?? true : !player.video.paused;
+  const selected = await selectEpisode(player.episode.number, { provider, resume, playing });
+  if (selected && state.player === player && player.provider === provider) {
+    state.settings.voice = provider;
+    saveStorage(SETTINGS, state.settings);
+  }
 }
 
 function playerTime(seconds) {

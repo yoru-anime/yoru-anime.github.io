@@ -1,6 +1,6 @@
 'use strict';
 
-function episodeAvailable(episode) { return Boolean(Object.keys(episode.sources || {}).length); }
+function episodeAvailable(episode) { return Boolean(Object.keys(episode?.sources || {}).length); }
 
 function addMoodCards() {
   const choices = [

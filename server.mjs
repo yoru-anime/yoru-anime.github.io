@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ROOT, getCatalog, getRelease, SourceError } from './lib/source.mjs';
 import { createMediaRelay } from './lib/media.mjs';
+import { getVoiceOptions, getVoiceEpisode } from './lib/voices.mjs';
 import { createAccounts, AccountError } from './lib/accounts.mjs';
 import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
 import { tunnelState, isTunnelRequest } from './lib/public-access.mjs';
@@ -121,8 +122,16 @@ export async function handleRequest(req, res) {
 
     if (url.pathname === '/data/catalog') {
       const options = Object.fromEntries(url.searchParams);
-      if (options.provider && options.provider !== 'anilibria') return json(res, 400, { error: 'В YORU доступна озвучка AniLibria.' });
+      if (options.provider && options.provider !== 'anilibria') return json(res, 400, { error: 'Каталог YORU использует AniLibria. Другие озвучки выбираются в плеере.' });
       return json(res, 200, await getCatalog(options), req);
+    }
+
+    const voiceRoute = url.pathname.match(/^\/data\/voices\/([a-z0-9][a-z0-9-]{0,179})(?:\/(studioband|dreamcast|anidub)\/(\d+(?:\.\d+)?))?$/i);
+    if (voiceRoute) {
+      const release = await getRelease(voiceRoute[1]);
+      if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release), req);
+      const episode = await getVoiceEpisode(release, voiceRoute[2], Number(voiceRoute[3]));
+      return json(res, 200, { ...episode, sources: Object.fromEntries(Object.entries(episode.sources).map(([quality, value]) => [quality, media.wrap(value)]).filter(([, value]) => value)) }, req);
     }
 
     if (url.pathname.startsWith('/data/release/')) {
@@ -139,12 +148,12 @@ export async function handleRequest(req, res) {
       const timeout = setTimeout(() => controller.abort(), 35_000);
       res.on('close', () => controller.abort());
       try {
-        const headers = { 'User-Agent': 'Mozilla/5.0 Yoru/1.0', Referer: 'https://www.aniliberty.top/' };
+        const headers = {};
         if (req.headers.range && /^bytes=\d*-\d*$/.test(req.headers.range)) headers.Range = req.headers.range;
         const upstream = await media.fetchUpstream(remote, { headers, signal: controller.signal });
         if (!upstream.ok) {
           await upstream.body?.cancel();
-          return json(res, upstream.status === 404 ? 404 : 502, { error: 'Видеосервер AniLibria временно недоступен.' });
+          return json(res, upstream.status === 404 ? 404 : 502, { error: 'Видеосервер выбранной озвучки временно недоступен.' });
         }
         const isPlaylist = new URL(remote).pathname.endsWith('.m3u8');
         if (isPlaylist) {
