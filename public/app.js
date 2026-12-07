@@ -1,0 +1,852 @@
+'use strict';
+
+const ICONS = {
+  home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  shuffle: '<path d="m18 3 3 3-3 3M3 18h2c5 0 7-12 12-12h4M18 15l3 3-3 3M3 6h2c2 0 3 2 4 4m6 4c1 2 2 4 4 4h2"/>',
+  bookmark: '<path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4Z"/>',
+  history: '<path d="M3 11a9 9 0 1 1 2.7 7M3 4v7h7M12 7v5l3 2"/>',
+  headphones: '<path d="M3 14v-3a9 9 0 0 1 18 0v3"/><rect x="3" y="11" width="4" height="9" rx="2"/><rect x="17" y="11" width="4" height="9" rx="2"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
+  'arrow-up-right': '<path d="M7 17 17 7M7 7h10v10"/>',
+  'arrow-right': '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+  'arrow-left': '<path d="M20 12H4m6-6-6 6 6 6"/>',
+  'chevron-right': '<path d="m9 5 7 7-7 7"/>',
+  'chevron-left': '<path d="m15 5-7 7 7 7"/>',
+  user: '<circle cx="12" cy="8" r="3"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+  x: '<path d="m6 6 12 12M6 18 18 6"/>',
+  play: '<path d="m8 4 12 8-12 8Z"/>',
+  star: '<path d="m12 2 3 6.5 7 1-5 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5-5 7-1Z"/>',
+  sparkles: '<path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3ZM20 2v4m-2-2h4"/>',
+  fire: '<path d="M12 3c1 5-4 6-3 10 1-2 3-3 3-3s6 3 5 7a5.6 5.6 0 0 1-10 0C4 12 7 6 12 3Z"/>',
+  moon: '<path d="M20.5 13.7A9 9 0 0 1 10.3 3.5a9 9 0 1 0 10.2 10.2Z"/>',
+  film: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4m10-8h4m-4 8h4"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
+  refresh: '<path d="M20 7a9 9 0 1 0 1 7M20 2v6h-6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  heart: '<path d="M20.8 4.6a5.4 5.4 0 0 0-7.6 0L12 5.8l-1.2-1.2a5.4 5.4 0 0 0-7.6 7.6L12 21l8.8-8.8a5.4 5.4 0 0 0 0-7.6Z"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  logout: '<path d="M9 3H4v18h5M9 12h12m-4-4 4 4-4 4"/>',
+};
+
+const icon = (name, className = '') => `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.sparkles}</svg>`;
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const STORAGE = 'yoru.library.v1';
+const SETTINGS = 'yoru.settings.v1';
+const main = $('#main');
+const detailDialog = $('#detail-dialog');
+const aboutDialog = $('#about-dialog');
+
+function readStorage(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; }
+}
+
+const initialLibrary = readStorage(STORAGE, {});
+const state = {
+  home: null,
+  library: { favorites: Array.isArray(initialLibrary.favorites) ? initialLibrary.favorites : [], history: initialLibrary.history && typeof initialLibrary.history === 'object' ? initialLibrary.history : {} },
+  settings: { quality: '720', autoNext: true, volume: 0.8, speed: 1, ...readStorage(SETTINGS, {}) },
+  items: new Map(),
+  releases: new Map(),
+  releasePending: new Map(),
+  routeId: 0,
+  detailId: 0,
+  view: '',
+  baseRoute: '/',
+  detailReturn: '/',
+  homeGenre: 'Всё',
+  player: null,
+  toastTimer: null,
+  storageWarning: false,
+};
+
+function paintIcons(root = document) {
+  $$('[data-icon]', root).forEach(element => { element.innerHTML = icon(element.dataset.icon); });
+  $$('[data-progress]', root).forEach(element => { element.style.width = `${Math.max(0, Math.min(100, Number(element.dataset.progress) || 0))}%`; });
+}
+
+function remember(items) {
+  for (const item of items) if (item?.alias) state.items.set(item.alias, item);
+}
+
+remember(state.library.favorites);
+remember(Object.values(state.library.history).map(entry => entry.release));
+
+function toast(text) {
+  const target = $('#toast');
+  target.textContent = text;
+  target.classList.add('visible');
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => target.classList.remove('visible'), 3200);
+}
+
+function saveStorage(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch {
+    if (!state.storageWarning) { state.storageWarning = true; toast('Браузер не разрешает сохранять историю. Она доступна до закрытия страницы.'); }
+  }
+}
+
+function saveLibrary() {
+  libraryChanged();
+  updateFavoriteButtons();
+}
+
+function isFavorite(alias) {
+  return state.library.favorites.some(item => item.alias === alias);
+}
+
+function summary(release) {
+  const { episodes, members, restriction, stale, ...item } = release;
+  return item;
+}
+
+function updateFavoriteButtons() {
+  const count = $('#favorite-count');
+  count.textContent = state.library.favorites.length;
+  count.hidden = !state.library.favorites.length;
+  $$('[data-action="favorite"]').forEach(button => {
+    const saved = isFavorite(button.dataset.alias);
+    button.setAttribute('aria-pressed', String(saved));
+    if (button.classList.contains('card-bookmark')) {
+      button.classList.toggle('saved', saved);
+      button.setAttribute('aria-label', saved ? 'Убрать из избранного' : 'Добавить в избранное');
+      button.title = saved ? 'Убрать из избранного' : 'Добавить в избранное';
+    } else {
+      button.innerHTML = `${icon(saved ? 'check' : 'bookmark')}<span>${saved ? 'В избранном' : 'В избранное'}</span>`;
+    }
+  });
+}
+
+function toggleFavorite(alias) {
+  const release = state.items.get(alias) || state.releases.get(alias);
+  if (!release) return;
+  const saved = isFavorite(alias);
+  state.library.favorites = saved ? state.library.favorites.filter(item => item.alias !== alias) : [summary(release), ...state.library.favorites];
+  saveLibrary();
+  toast(saved ? 'Убрали из избранного' : 'Аниме теперь в твоём избранном');
+  if (state.view === 'favorites') renderFavorites();
+}
+
+async function request(url, { timeout = 20_000, attempts = 2 } = {}) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        const error = new Error(data?.error || 'Сервер не передал данные. Попробуй открыть страницу ещё раз.');
+        error.retryable = response.status >= 500 || !data;
+        throw error;
+      }
+      return data;
+    } catch (error) {
+      if (error.retryable === false || attempt === attempts - 1) {
+        if (['TimeoutError', 'AbortError'].includes(error.name) || error instanceof TypeError) throw new Error('Соединение прервалось или сервер отвечает слишком долго. Попробуй ещё раз.');
+        throw error;
+      }
+    }
+  }
+}
+
+async function loadRelease(alias, refresh = false) {
+  if (!refresh && state.releases.has(alias)) return state.releases.get(alias);
+  if (!refresh && state.releasePending.has(alias)) return state.releasePending.get(alias);
+  const pending = request(`/data/release/${encodeURIComponent(alias)}`).then(release => {
+    state.releases.set(alias, release);
+    remember([release]);
+    return release;
+  });
+  state.releasePending.set(alias, pending);
+  try { return await pending; } finally { if (state.releasePending.get(alias) === pending) state.releasePending.delete(alias); }
+}
+
+function parseRoute() {
+  const hash = location.hash.slice(1) || '/';
+  const separator = hash.indexOf('?');
+  const pathname = (separator === -1 ? hash : hash.slice(0, separator)) || '/';
+  return { pathname, params: new URLSearchParams(separator === -1 ? '' : hash.slice(separator + 1)), raw: hash };
+}
+
+function navigate(route) {
+  const target = `#${route}`;
+  if (location.hash === target) routeChanged();
+  else location.hash = target;
+}
+
+function setNav(view) {
+  $$('[data-nav]').forEach(link => {
+    const active = link.dataset.nav === view;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  });
+}
+
+function pageLoading(text = 'Открываем новую историю…') {
+  return `<div class="page-loading"><span class="spinner"></span><p>${escapeHTML(text)}</p></div>`;
+}
+
+function emptyState(title, text, symbol = 'search', action = 'catalog', button = 'Открыть каталог') {
+  return `<div class="empty-state"><span class="empty-icon">${icon(symbol)}</span><h2>${escapeHTML(title)}</h2><p>${escapeHTML(text)}</p>${action ? `<button class="button primary" type="button" data-action="${action}">${escapeHTML(button)}${icon('arrow-right')}</button>` : ''}</div>`;
+}
+
+function animeCard(item) {
+  const alias = escapeHTML(item.alias);
+  const saved = isFavorite(item.alias);
+  const legacy = /^(?:anidub|animevost)-/.test(item.alias);
+  return `<article class="anime-card">
+    <button type="button" class="poster-button" data-action="${legacy ? 'find-anime' : 'details'}" data-alias="${alias}" aria-label="Подробнее: ${escapeHTML(item.name)}">
+      <img src="${escapeHTML(legacy ? '/assets/favicon.svg' : item.poster || '/assets/favicon.svg')}" alt="${escapeHTML(item.name)}" loading="lazy" decoding="async" width="350" height="500">
+      ${item.rating ? `<span class="card-rating">${icon('star')}${Number(item.rating).toFixed(1)}</span>` : ''}
+      <span class="poster-play">${icon('play')}</span>
+      <span class="card-episodes">${icon('film')}${item.total ? item.type === 'Фильм' ? 'Полный фильм' : `${item.total} ${plural(item.total, ['серия', 'серии', 'серий'])}` : item.ongoing ? 'Онгоинг' : 'Скоро'}</span>
+      ${item.ongoing ? '<span class="card-ongoing" title="Онгоинг"></span>' : ''}
+    </button>
+    <button class="card-bookmark${saved ? ' saved' : ''}" type="button" data-action="favorite" data-alias="${alias}" aria-pressed="${saved}" aria-label="${saved ? 'Убрать из избранного' : 'Добавить в избранное'}" title="${saved ? 'Убрать из избранного' : 'Добавить в избранное'}">${icon('bookmark')}</button>
+    <button class="card-name" type="button" data-action="${legacy ? 'find-anime' : 'details'}" data-alias="${alias}">${escapeHTML(item.name)}</button>
+    <p class="card-info"><span>${item.year || ''}</span><i></i><span class="card-genre">${escapeHTML(item.genres?.[0] || item.type)}</span></p>${legacy ? '<p class="card-voice">Найти в AniLibria</p>' : ''}
+  </article>`;
+}
+
+function progressCard(entry, removable = false) {
+  const release = entry.release;
+  const alias = escapeHTML(release.alias);
+  const position = entry.completed ? 0 : entry.position || 0;
+  const progress = entry.duration ? position / entry.duration * 100 : 0;
+  const remaining = Math.max(1, Math.ceil(((entry.duration || 1440) - position) / 60));
+  const legacy = /^(?:anidub|animevost)-/.test(release.alias);
+  const label = legacy ? 'Найти эту историю в AniLibria' : entry.completed ? `Серия ${entry.episode} просмотрена` : `Серия ${entry.episode} · осталось ${remaining} мин`;
+  const card = `<button class="continue-card" type="button" data-action="${legacy ? 'find-anime' : 'watch'}" data-alias="${alias}">
+    <div class="continue-image"><img src="${escapeHTML(legacy ? '/assets/favicon.svg' : entry.preview || release.poster)}" alt="" loading="lazy"><span>${icon('play')}</span></div>
+    <div class="continue-copy"><h3>${escapeHTML(release.name)}</h3><p>${label}</p><div class="progress-track"><span data-progress="${progress}"></span></div></div>
+  </button>`;
+  return removable ? `<div class="history-item">${card}<button class="remove-history" type="button" data-action="remove-history" data-alias="${alias}" aria-label="Удалить из истории: ${escapeHTML(release.name)}" title="Удалить из истории">${icon('x')}</button></div>` : card;
+}
+
+function historyEntries() {
+  return Object.values(state.library.history).filter(entry => entry?.release?.alias).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function renderHome() {
+  state.view = 'home';
+  setNav('home');
+  document.title = 'YORU — время для аниме';
+  const home = state.home;
+  if (!home) { main.innerHTML = pageLoading(); return; }
+  const featured = home.popular.find(item => item.alias === home.featured) || home.popular[0];
+  const genres = ['Всё', 'Приключения', 'Экшен', 'Фэнтези', 'Романтика', 'Комедия'];
+  const filtered = home.popular.filter(item => state.homeGenre === 'Всё' || item.genres.includes(state.homeGenre));
+  const ongoing = home.latest.filter(item => item.ongoing).slice(0, 6);
+  const history = historyEntries().filter(entry => !entry.completed || entry.episode < entry.release.total).slice(0, 3);
+  const alias = escapeHTML(featured.alias);
+  main.innerHTML = `
+    <div class="home-intro"><div><p class="eyebrow">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p><h2>Оставь день за кадром<span class="accent">.</span></h2></div><span class="home-intro-note">Устраивайся поудобнее${icon('moon')}</span></div>
+    <section class="hero" aria-labelledby="hero-title">
+      <picture><source media="(max-width: 760px)" srcset="/assets/frieren-mobile.webp"><img class="hero-image" src="/assets/frieren-hero.webp" alt="Фрирен с волшебным посохом под синим небом" fetchpriority="high" width="1920" height="1080"></picture>
+      <div class="hero-voice">${icon('headphones')}AniLibria<span class="online-dot"></span></div>
+      <div class="hero-content">
+        <p class="eyebrow"><span class="hero-pick">ВЫБОР YORU</span>ИСТОРИЯ, КОТОРАЯ ОСТАНЕТСЯ С ТОБОЙ</p>
+        <h1 id="hero-title">${featured.alias === 'sousou-no-frieren' ? '<span class="hero-title-prefix">Провожающая в последний путь</span>Фрирен' : escapeHTML(featured.name)}</h1>
+        <div class="hero-meta"><span class="rating">${icon('star')}${Number(featured.rating).toFixed(1)}</span><i class="meta-divider"></i><span>${featured.year}</span><span>${featured.total} серий</span><span>Фэнтези</span><span class="age-label">${escapeHTML(featured.age)}</span></div>
+        <p class="hero-description">Большое путешествие закончилось. Но для эльфийской волшебницы самое важное только начинается — понять тех, кто был рядом.</p>
+        <div class="hero-actions"><button class="button primary" type="button" data-action="watch" data-alias="${alias}">${icon('play', 'fill-play')}Смотреть аниме</button><button class="button secondary" type="button" data-action="favorite" data-alias="${alias}" aria-pressed="${isFavorite(featured.alias)}">${icon(isFavorite(featured.alias) ? 'check' : 'bookmark')}<span>${isFavorite(featured.alias) ? 'В избранном' : 'В избранное'}</span></button></div>
+      </div>
+      <div class="hero-bottom"><span class="hero-label">НЕКОТОРЫЕ ПУТЕШЕСТВИЯ ТОЛЬКО НАЧИНАЮТСЯ</span><span class="hero-counter"><b>01</b><i></i>ВЫБОР НА ВЕЧЕР</span></div>
+    </section>
+    ${history.length ? `<section class="section"><div class="section-head"><div class="section-title">${icon('history')}<h2>На том же месте</h2></div><a class="section-link" href="#/history">Вся история${icon('arrow-right')}</a></div><div class="continue-grid">${history.map(entry => progressCard(entry)).join('')}</div></section>` : ''}
+    <section class="section" id="popular-section" aria-labelledby="popular-title">
+      <div class="section-head"><div><p class="eyebrow">СОБРАЛИ ДЛЯ ТЕБЯ</p><div class="section-title"><h2 id="popular-title">Стоит твоего вечера</h2><span>${icon('sparkles')}</span></div><p class="section-subtitle">Истории, к которым хочется возвращаться</p></div><a class="section-link" href="#/catalog">Весь каталог${icon('arrow-right')}</a></div>
+      <div class="genre-row" aria-label="Жанры подборки">${genres.map(genre => `<button class="genre-pill${state.homeGenre === genre ? ' active' : ''}" type="button" data-action="home-genre" data-genre="${genre}" aria-pressed="${state.homeGenre === genre}">${genre}</button>`).join('')}</div>
+      <div class="anime-grid home-grid">${filtered.slice(0, 6).map(animeCard).join('')}</div>
+      ${!filtered.length ? emptyState('Ещё больше историй — в каталоге', 'Выбери жанр в полном каталоге, чтобы найти аниме по настроению.', 'sparkles') : ''}
+    </section>
+    ${ongoing.length ? `<section class="section" aria-labelledby="ongoing-title"><div class="section-head"><div><div class="section-title"><span class="status-dot"></span><h2 id="ongoing-title">Сейчас в озвучке</h2></div><p class="section-subtitle">Встречаем новые серии вместе</p></div><a class="section-link" href="#/catalog">Все обновления${icon('arrow-right')}</a></div><div class="anime-grid home-grid">${ongoing.map(animeCard).join('')}</div></section>` : ''}`;
+  paintIcons(main);
+  addMoodCards();
+  decorateHome();
+}
+
+function renderFavorites() {
+  state.view = 'favorites';
+  setNav('favorites');
+  document.title = 'Избранное — YORU';
+  const items = state.library.favorites;
+  main.innerHTML = `<div class="page-heading"><div><p class="eyebrow">ТВОЯ ЛИЧНАЯ КОЛЛЕКЦИЯ</p><h1>Любимое — рядом<span class="accent">.</span></h1><p>${items.length ? `${items.length} ${plural(items.length, ['история', 'истории', 'историй'])}, к которым хочется вернуться` : 'Все твои любимые истории будут здесь'}</p></div></div>${items.length ? `<div class="anime-grid">${items.map(animeCard).join('')}</div>` : emptyState('Здесь поселятся любимые герои', 'Нажми на закладку у любого аниме — и оно останется в твоей коллекции. Без регистрации, в этом браузере.', 'bookmark')}`;
+}
+
+function plural(number, words) {
+  const n = Math.abs(number) % 100;
+  return n > 10 && n < 20 ? words[2] : words[n % 10 === 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 ? 1 : 2];
+}
+
+function renderHistory() {
+  state.view = 'history';
+  setNav('history');
+  document.title = 'История просмотра — YORU';
+  const entries = historyEntries();
+  main.innerHTML = `<div class="page-heading"><div><p class="eyebrow">НА ТОМ ЖЕ МЕСТЕ</p><h1>Твоя история<span class="accent">.</span></h1><p>Вернись к героям с той минуты, на которой остановился</p></div>${entries.length ? '<button class="section-link" type="button" data-action="clear-history">Очистить историю</button>' : ''}</div>${entries.length ? `<div class="history-grid">${entries.map(entry => progressCard(entry, true)).join('')}</div>` : emptyState('У каждой истории есть начало', 'Посмотри первую серию, и она появится здесь. Мы запомним место, на котором ты остановишься.', 'history')}`;
+  paintIcons(main);
+}
+
+function catalogRoute(options) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value && value !== '1' && value !== 'FRESH_AT_DESC') params.set(key, value);
+  return `/catalog${params.size ? `?${params}` : ''}`;
+}
+
+async function renderCatalog(params, requestId) {
+  state.view = 'catalog';
+  setNav('catalog');
+   const options = { q: params.get('q') || '', genre: params.get('genre') || '', year: params.get('year') || '', sort: params.get('sort') || 'FRESH_AT_DESC', page: params.get('page') || '1' };
+  $('#global-search').value = options.q;
+  document.title = `${options.q ? `Поиск: ${options.q}` : 'Каталог аниме'} — YORU`;
+  const genres = state.home?.references?.genres || [];
+  const currentYear = new Date().getFullYear();
+  const years = Array.from({ length: currentYear - 1979 }, (_, index) => currentYear - index);
+   main.innerHTML = `<div class="page-heading"><div><p class="eyebrow">КАТАЛОГ ANILIBRIA</p><h1>${options.q ? `Ищем «${escapeHTML(options.q)}»` : 'Найди свою историю'}<span class="accent">.</span></h1><p>Знакомая классика и новые открытия — в любимой озвучке.</p></div></div>
+    <form class="filter-panel" id="catalog-filters">
+      <label>Жанр<select name="genre" aria-label="Жанр"><option value="">Любой жанр</option>${genres.map(genre => `<option value="${escapeHTML(genre.value)}"${options.genre === String(genre.value) ? ' selected' : ''}>${escapeHTML(genre.title)}</option>`).join('')}</select></label>
+      <label>Год<select name="year" aria-label="Год выхода"><option value="">Любой год</option>${years.map(year => `<option value="${year}"${options.year === String(year) ? ' selected' : ''}>${year}</option>`).join('')}</select></label>
+      <label class="filter-sort">Показывать<select name="sort" aria-label="Сортировка"><option value="FRESH_AT_DESC"${options.sort === 'FRESH_AT_DESC' ? ' selected' : ''}>Недавно обновлённые</option><option value="RATING_DESC"${options.sort === 'RATING_DESC' ? ' selected' : ''}>По рейтингу AniLibria</option><option value="YEAR_DESC"${options.sort === 'YEAR_DESC' ? ' selected' : ''}>Сначала новые</option><option value="YEAR_ASC"${options.sort === 'YEAR_ASC' ? ' selected' : ''}>Сначала классика</option></select></label>
+      ${options.q || options.genre || options.year || options.sort !== 'FRESH_AT_DESC' ? '<button class="filter-reset" type="button" data-action="catalog">Сбросить</button>' : ''}
+     </form><div id="catalog-results" aria-live="polite">${pageLoading('Заглядываем в каталог AniLibria…')}</div>`;
+   const query = new URLSearchParams({ search: options.q, genre: options.genre, year: options.year, sort: options.sort, page: options.page });
+  try {
+    const result = await request(`/data/catalog?${query}`);
+    if (requestId !== state.routeId) return;
+    remember(result.items);
+    const pageSize = result.pageSize || 30;
+    const pages = result.pages || Math.max(1, Math.ceil(result.total / pageSize));
+    const page = Number(options.page) || 1;
+    const heading = `${result.total.toLocaleString('ru-RU')} аниме`;
+    $('#catalog-results').innerHTML = `${result.stale ? '<div class="source-notice">Источник сейчас недоступен. Показываем сохранённый каталог.</div>' : ''}<p class="result-count">Нашлось <strong>${heading}</strong><span>·</span><span>Русская озвучка AniLibria</span></p>${result.items.length ? `<div class="anime-grid">${result.items.map(animeCard).join('')}</div>${pages > 1 ? `<nav class="pagination" aria-label="Страницы каталога"><button class="button secondary" type="button" data-action="catalog-page" data-page="${page - 1}"${page <= 1 ? ' disabled' : ''}>${icon('chevron-left')}Назад</button><span>${page} из ${pages}</span><button class="button secondary" type="button" data-action="catalog-page" data-page="${page + 1}"${page >= pages ? ' disabled' : ''}>Дальше${icon('chevron-right')}</button></nav>` : ''}` : emptyState('Пока не нашлось', 'Попробуй другое название, русский или английский вариант, или убери фильтры.', 'search', 'catalog', 'Сбросить поиск')}`;
+  } catch (error) {
+    if (requestId === state.routeId) $('#catalog-results').innerHTML = emptyState('Каталог немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз');
+  }
+}
+
+function closeDetail() {
+  navigate(state.detailReturn || '/');
+}
+
+async function openDetail(alias) {
+  const requestId = ++state.detailId;
+  detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${pageLoading()}`;
+  if (!detailDialog.open) detailDialog.showModal();
+  syncDialogBody();
+  try {
+    const release = await loadRelease(alias);
+    if (requestId !== state.detailId || !detailDialog.open) return;
+    const saved = state.library.history[alias];
+    const available = release.episodes.some(episodeAvailable);
+    detailDialog.setAttribute('aria-label', release.name);
+    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button><div class="detail-hero"><div class="detail-layout"><img class="detail-poster" src="${escapeHTML(release.poster)}" alt="${escapeHTML(release.name)}"><div class="detail-copy"><span class="eyebrow">${icon('headphones')}ОЗВУЧКА ANILIBRIA</span><h2>${escapeHTML(release.name)}</h2><p class="english-name">${escapeHTML(release.english)}</p><div class="detail-meta">${release.rating ? `<span class="rating">${icon('star')}${release.rating.toFixed(1)}</span>` : ''}<span>${release.year}</span><span>${escapeHTML(release.type)}</span><span>${release.total} серий</span><span>${release.duration} мин</span><span class="age-label">${escapeHTML(release.age)}</span></div><div class="detail-genres">${release.genres.map(genre => `<span>${escapeHTML(genre)}</span>`).join('')}</div><div class="detail-actions">${available ? `<button class="button primary" type="button" data-action="watch" data-alias="${escapeHTML(alias)}">${icon('play', 'fill-play')}${saved ? 'Продолжить' : 'Смотреть'}</button>` : ''}<button class="button secondary" type="button" data-action="favorite" data-alias="${escapeHTML(alias)}" aria-pressed="${isFavorite(alias)}">${icon(isFavorite(alias) ? 'check' : 'bookmark')}<span>${isFavorite(alias) ? 'В избранном' : 'В избранное'}</span></button></div></div></div><p class="detail-description">${escapeHTML(release.description)}</p>${release.members.length ? `<p class="detail-members"><strong>Знакомые голоса:</strong> ${release.members.map(escapeHTML).join(', ')}</p>` : ''}${release.stale ? '<p class="source-notice">Показываем сохранённые данные. Источник временно недоступен.</p>' : ''}</div><section class="detail-episodes"><div class="detail-episodes-heading"><h3>Устраивайся поудобнее</h3><span>${release.episodes.length} из ${release.total} серий</span></div>${available ? `<div class="episodes-grid">${release.episodes.map(episode => `<button class="episode-number${saved && saved.episode >= episode.number ? ' seen' : ''}" type="button" data-action="watch" data-alias="${escapeHTML(alias)}" data-episode="${episode.number}" title="${episode.number}. ${escapeHTML(episode.name)}"${!Object.keys(episode.sources).length ? ' disabled' : ''}>${episode.number}</button>`).join('')}</div>` : `<p class="source-notice">${release.restriction ? 'Просмотр этого релиза ограничен источником.' : 'Команда пока не опубликовала доступные для просмотра серии.'} Подробности — на странице AniLibria.</p>`}<a class="detail-source" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Страница на AniLibria${icon('arrow-up-right')}</a></section>`;
+    document.title = `${release.name} — YORU`;
+    $('.dialog-close', detailDialog)?.focus({ preventScroll: true });
+  } catch (error) {
+    if (requestId !== state.detailId || !detailDialog.open) return;
+    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${emptyState('История пока недоступна', error.message, 'refresh', 'retry-detail', 'Попробовать ещё раз')}`;
+  }
+}
+
+function syncDialogBody() {
+   document.body.classList.toggle('dialog-open', $$('dialog').some(dialog => dialog.open));
+}
+
+function savedEpisode(release) {
+  const saved = state.library.history[release.alias];
+  if (!saved) return release.episodes[0]?.number || 1;
+  if (saved.completed) {
+    const next = release.episodes.find(episode => episode.number > saved.episode);
+    if (next) return next.number;
+  }
+  return saved.episode;
+}
+
+async function renderWatch(alias, params, requestId) {
+  state.view = 'watch';
+  setNav('');
+  if (state.player?.release.alias === alias) {
+    const episode = Number(params.get('episode')) || savedEpisode(state.player.release);
+    if (episode !== state.player.episode.number) selectEpisode(episode);
+    return;
+  }
+  teardownPlayer();
+  main.innerHTML = pageLoading('Готовим следующую серию…');
+  try {
+    const release = await loadRelease(alias);
+    if (requestId !== state.routeId) return;
+    if (!release.episodes.some(episode => Object.keys(episode.sources).length)) {
+      main.innerHTML = `${emptyState('Серии ещё не доступны', release.restriction ? 'Источник ограничил просмотр этого релиза. Подробности можно посмотреть на AniLibria.' : 'Мы нашли аниме, но доступных видеосерий у источника пока нет.', 'film', '', '')}<div class="section-head"><a class="button secondary" href="#/anime/${escapeHTML(alias)}">${icon('arrow-left')}К описанию аниме</a><a class="button primary" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Открыть AniLibria${icon('arrow-up-right')}</a></div>`;
+      return;
+    }
+    main.innerHTML = watchMarkup(release);
+    const video = $('#anime-video');
+    video.volume = Number.isFinite(Number(state.settings.volume)) ? Math.max(0, Math.min(1, Number(state.settings.volume))) : 0.8;
+    video.muted = Boolean(state.settings.muted);
+    video.playbackRate = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(Number(state.settings.speed)) ? Number(state.settings.speed) : 1;
+    state.player = { release, video, episode: null, hls: null, generation: 0, lastSaved: 0, mediaRecoveries: 0, networkRecoveries: 0, waitingTimer: null, loadTimer: null, loading: true, metadataListener: null };
+    bindPlayerEvents(video);
+    bindCustomControls(state.player);
+    decoratePlayer();
+    selectEpisode(Number(params.get('episode')) || savedEpisode(release));
+  } catch (error) {
+    if (requestId === state.routeId) main.innerHTML = emptyState('Серия немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз');
+  }
+}
+
+function playerLoading() {
+  return '<span class="spinner"></span><p>Загружаем серию с AniLibria…</p>';
+}
+
+function showPlayerStatus(html) {
+  const overlay = $('#player-status');
+  if (!overlay) return;
+  overlay.innerHTML = html;
+  overlay.hidden = false;
+}
+
+function hidePlayerStatus() {
+  const overlay = $('#player-status');
+  if (overlay) overlay.hidden = true;
+  if (state.player) {
+    clearTimeout(state.player.waitingTimer);
+    clearTimeout(state.player.loadTimer);
+    state.player.loadTimer = null;
+  }
+}
+
+function showPlayerError(message, { stop = true } = {}) {
+  const player = state.player;
+  const release = player?.release;
+  if (!release) return;
+  clearTimeout(player.waitingTimer);
+  clearTimeout(player.loadTimer);
+  player.loadTimer = null;
+  if (stop) {
+    player.hls?.stopLoad();
+    player.video.pause();
+  }
+  showPlayerStatus(`${icon('film')}<p>${escapeHTML(message)}</p><button class="button primary" type="button" data-action="retry-video">${icon('refresh')}Повторить</button><a class="section-link" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Открыть на AniLibria${icon('arrow-up-right')}</a>`);
+}
+
+function selectEpisode(number) {
+  const player = state.player;
+  if (!player) return;
+  saveProgress(true);
+  const episode = player.release.episodes.find(item => item.number === number) || player.release.episodes[0];
+  player.episode = episode;
+  player.lastSaved = 0;
+  const qualities = Object.keys(episode.sources).sort((a, b) => Number(b) - Number(a));
+  const quality = episode.sources[state.settings.quality] ? state.settings.quality : qualities[0];
+  $('#quality-select').innerHTML = qualities.map(value => `<option value="${value}"${value === quality ? ' selected' : ''}>${value}p${value === '1080' ? ' · Full HD' : ''}</option>`).join('');
+  $('#episode-subtitle').textContent = `Серия ${episode.number} · ${episode.name}`;
+  $('#player-episode-label').textContent = `Серия ${episode.number}`;
+  document.title = `${player.release.name} · Серия ${episode.number} — YORU`;
+  const index = player.release.episodes.indexOf(episode);
+  $('#previous-episode').disabled = index <= 0;
+  $('#next-episode').disabled = index >= player.release.episodes.length - 1;
+  $('[data-action="player-next"]').disabled = index >= player.release.episodes.length - 1;
+  $$('.playlist-episode').forEach(button => {
+    const active = Number(button.dataset.episode) === episode.number;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-current', active ? 'true' : 'false');
+    $('.playlist-index', button).innerHTML = active ? icon('play') : button.dataset.episode;
+  });
+  $('.skip-opening').hidden = true;
+  player.video.poster = episode.preview || player.release.poster;
+  const saved = state.library.history[player.release.alias];
+  const resume = saved?.episode === episode.number && !saved.completed ? saved.position : 0;
+  attachSource(quality, { resume, playing: true });
+}
+
+let hlsDownload = null;
+function loadHls() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (hlsDownload) return hlsDownload;
+  hlsDownload = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    const fail = () => {
+      clearTimeout(timer);
+      script.remove();
+      reject(new Error('Не удалось загрузить видеоплеер. Проверь соединение и нажми «Повторить».'));
+    };
+    const timer = setTimeout(fail, 12_000);
+    script.src = '/vendor/hls.min.js';
+    script.onload = () => { clearTimeout(timer); if (window.Hls) resolve(window.Hls); else fail(); };
+    script.onerror = fail;
+    document.head.append(script);
+  }).finally(() => { hlsDownload = null; });
+  return hlsDownload;
+}
+
+function watchPlayerLoad(player) {
+  if (player.loadTimer) return;
+  player.loadTimer = setTimeout(() => {
+    if (state.player === player) showPlayerError('Загрузка длится больше 20 секунд. Можно повторить попытку или выбрать 480p.', { stop: false });
+  }, 20_000);
+}
+
+async function attachSource(quality, { resume = 0, playing = true } = {}) {
+  const player = state.player;
+  if (!player?.episode) return;
+  player.loading = true;
+  player.generation += 1;
+  const generation = player.generation;
+  player.hls?.destroy();
+  player.hls = null;
+  if (player.metadataListener) player.video.removeEventListener('loadedmetadata', player.metadataListener);
+  clearTimeout(player.waitingTimer);
+  clearTimeout(player.loadTimer);
+  player.loadTimer = null;
+  player.networkRecoveries = 0;
+  player.mediaRecoveries = 0;
+  showPlayerStatus(playerLoading());
+  const url = player.episode.sources[quality];
+  if (!url) { showPlayerError('Для этой серии пока нет доступного видео. Попробуй другую серию или открой страницу AniLibria.'); return; }
+  player.video.pause();
+  watchPlayerLoad(player);
+  const isCurrent = () => state.player === player && player.generation === generation;
+  const startPlayback = async () => {
+    if (!isCurrent()) return;
+    player.loading = false;
+    if (playing) {
+      try { await player.video.play(); }
+      catch (error) {
+        if (!isCurrent()) return;
+        clearTimeout(player.loadTimer);
+        player.loadTimer = null;
+        if (error.name === 'NotAllowedError') showPlayerStatus(`<button class="icon-button" type="button" data-action="play-video" aria-label="Начать просмотр">${icon('play')}</button><p>Всё готово. Нажми, чтобы начать просмотр.</p>`);
+        else if (error.name !== 'AbortError') showPlayerError('Не удалось запустить видео. Попробуй повторить загрузку или выбрать другое качество.');
+      }
+    } else hidePlayerStatus();
+  };
+  player.metadataListener = () => {
+    if (!isCurrent()) return;
+    player.video.playbackRate = Number(state.settings.speed) || 1;
+    if (resume > 2 && Number.isFinite(player.video.duration)) player.video.currentTime = Math.min(resume, Math.max(0, player.video.duration - 3));
+    player.video.removeEventListener('loadedmetadata', player.metadataListener);
+    player.metadataListener = null;
+  };
+  player.video.addEventListener('loadedmetadata', player.metadataListener);
+  try { await loadHls(); }
+  catch (error) { if (isCurrent()) showPlayerError(error.message); return; }
+  if (!isCurrent()) return;
+  if (window.Hls?.isSupported()) {
+    const hls = new window.Hls({ startPosition: resume > 2 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true });
+    player.hls = hls;
+    hls.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
+    hls.on(window.Hls.Events.ERROR, (_, data) => {
+      if (!isCurrent() || !data.fatal) return;
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && player.networkRecoveries++ < 2) {
+        hls.startLoad();
+      } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && player.mediaRecoveries++ < 2) {
+        hls.recoverMediaError();
+      } else showPlayerError('Видеосервер AniLibria не ответил или серия недоступна. Попробуй повторить загрузку.');
+    });
+    hls.loadSource(url);
+    hls.attachMedia(player.video);
+  } else if (player.video.canPlayType('application/vnd.apple.mpegurl')) {
+    player.video.src = url;
+    player.video.addEventListener('loadedmetadata', startPlayback, { once: true });
+  } else {
+    player.loading = false;
+    showPlayerError('Этот браузер не поддерживает потоковое видео. Открой сайт в актуальном Chrome, Edge, Firefox или Safari.');
+  }
+}
+
+function bindPlayerEvents(video) {
+  video.addEventListener('playing', () => {
+    if (state.player?.video !== video) return;
+    state.player.loading = false;
+    hidePlayerStatus();
+  });
+  video.addEventListener('waiting', () => {
+    if (state.player?.video !== video || video.paused) return;
+    clearTimeout(state.player.waitingTimer);
+    watchPlayerLoad(state.player);
+    state.player.waitingTimer = setTimeout(() => { if (!video.paused && video.readyState < 3) showPlayerStatus(playerLoading()); }, 900);
+  });
+  video.addEventListener('timeupdate', () => {
+    const player = state.player;
+    if (player?.video !== video || player.loading) return;
+    saveProgress();
+    const opening = player.episode?.opening;
+    $('.skip-opening').hidden = !opening || video.currentTime < opening.startAt || video.currentTime > opening.endAt - 2;
+  });
+  video.addEventListener('pause', () => saveProgress(true));
+  video.addEventListener('ended', () => {
+    saveProgress(true, true);
+    if (finishSleepEpisode()) return;
+    if (state.settings.autoNext) moveEpisode(1);
+  });
+  video.addEventListener('volumechange', () => {
+    state.settings.volume = video.volume;
+    state.settings.muted = video.muted;
+    saveStorage(SETTINGS, state.settings);
+  });
+  video.addEventListener('error', () => {
+    if (state.player?.video === video && !state.player.loading && video.error) showPlayerError('Не удалось воспроизвести серию. Попробуй другое качество или повтори загрузку.');
+  });
+}
+
+function saveProgress(force = false, completed = false) {
+  const player = state.player;
+  if (!player?.episode || player.loading || player.video.currentTime < 2 || !Number.isFinite(player.video.duration)) return;
+  if (!force && Date.now() - player.lastSaved < 5000) return;
+  player.lastSaved = Date.now();
+  state.library.history[player.release.alias] = {
+    release: summary(player.release),
+    episode: player.episode.number,
+    position: player.video.currentTime,
+    duration: player.video.duration,
+    completed: completed || player.video.duration - player.video.currentTime < 12,
+    preview: player.episode.preview,
+    updatedAt: Date.now(),
+  };
+  const newest = historyEntries().slice(0, 100);
+  state.library.history = Object.fromEntries(newest.map(entry => [entry.release.alias, entry]));
+  libraryChanged();
+}
+
+function teardownPlayer() {
+  const player = state.player;
+  if (!player) return;
+  cancelSleepTimer();
+  saveProgress(true);
+  player.loading = true;
+  state.player = null;
+  clearTimeout(player.waitingTimer);
+  clearTimeout(player.loadTimer);
+  player.cleanupUI?.();
+  player.hls?.destroy();
+  player.video.pause();
+  player.video.removeAttribute('src');
+  player.video.load();
+  document.body.classList.remove('cinema');
+}
+
+function moveEpisode(direction) {
+  const player = state.player;
+  if (!player?.episode) return;
+  const index = player.release.episodes.indexOf(player.episode);
+  const next = player.release.episodes[index + direction];
+  if (!next) { if (direction > 0) toast('Ты досмотрел все доступные серии. Самое время для новой истории.'); return; }
+  navigate(`/watch/${player.release.alias}?episode=${next.number}`);
+}
+
+async function routeChanged() {
+  if (!state.home) return;
+  const requestId = ++state.routeId;
+  const route = parseRoute();
+  closeSearchSuggestions();
+  if (!route.pathname.startsWith('/watch/')) cancelSleepTimer();
+  if (state.account.initializing && /^\/(?:watch\/|favorites$|history$|account$)/.test(route.pathname)) {
+    main.innerHTML = pageLoading('Открываем твою коллекцию…');
+    await state.account.initializing;
+    if (requestId !== state.routeId) return;
+  }
+  if (route.pathname.startsWith('/anime/')) {
+    const alias = route.pathname.slice('/anime/'.length);
+    if (state.view === 'watch' || !state.view) {
+      teardownPlayer();
+      renderHome();
+      state.detailReturn = '/';
+    } else state.detailReturn = state.baseRoute;
+    openDetail(alias);
+    return;
+  }
+  ++state.detailId;
+  if (detailDialog.open) detailDialog.close();
+  syncDialogBody();
+  const wasWatch = state.view === 'watch';
+  const isWatch = route.pathname.startsWith('/watch/');
+  if (!isWatch) teardownPlayer();
+  if (route.pathname !== state.baseRoute.split('?')[0] || !isWatch || !wasWatch) window.scrollTo({ top: 0, behavior: 'instant' });
+  state.baseRoute = route.raw;
+  if (isWatch) {
+    await renderWatch(route.pathname.slice('/watch/'.length), route.params, requestId);
+    return;
+  }
+  if (route.pathname === '/catalog') await renderCatalog(route.params, requestId);
+  else if (route.pathname === '/favorites') renderFavorites();
+  else if (route.pathname === '/history') renderHistory();
+  else if (route.pathname === '/account') renderAccount();
+  else renderHome();
+}
+
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-action]');
+  if (!button || button.disabled) return;
+  const alias = button.dataset.alias;
+  switch (button.dataset.action) {
+    case 'details': navigate(`/anime/${alias}`); break;
+    case 'find-anime': navigate(catalogRoute({ q: state.items.get(alias)?.name || '' })); break;
+    case 'favorite': await state.account.initializing; toggleFavorite(alias); break;
+    case 'catalog': navigate('/catalog'); break;
+    case 'collection': navigate('/favorites'); break;
+    case 'close-detail': closeDetail(); break;
+    case 'retry-detail': openDetail(parseRoute().pathname.slice('/anime/'.length)); break;
+    case 'watch': navigate(`/watch/${alias}${button.dataset.episode ? `?episode=${button.dataset.episode}` : ''}`); break;
+    case 'home-genre': state.homeGenre = button.dataset.genre; { const position = window.scrollY; renderHome(); window.scrollTo({ top: position, behavior: 'instant' }); } break;
+    case 'random': openDiscovery(); break;
+    case 'about': aboutDialog.showModal(); syncDialogBody(); break;
+    case 'close-about': aboutDialog.close(); syncDialogBody(); break;
+    case 'retry-route': routeChanged(); break;
+    case 'retry-app': boot(); break;
+    case 'catalog-page': {
+      const params = parseRoute().params;
+      params.set('page', button.dataset.page);
+      navigate(catalogRoute(Object.fromEntries(params)));
+      break;
+    }
+    case 'episode': if (state.player) navigate(`/watch/${state.player.release.alias}?episode=${button.dataset.episode}`); break;
+    case 'previous-episode': moveEpisode(-1); break;
+    case 'next-episode': moveEpisode(1); break;
+    case 'retry-video': {
+      const player = state.player;
+      if (!player) break;
+      showPlayerStatus(playerLoading());
+      const position = player.video.currentTime;
+      const episodeNumber = player.episode.number;
+      try {
+        const fresh = await loadRelease(player.release.alias, true);
+        if (state.player !== player) break;
+        player.release = fresh;
+        player.episode = fresh.episodes.find(episode => episode.number === episodeNumber) || fresh.episodes[0];
+        player.networkRecoveries = 0;
+        player.mediaRecoveries = 0;
+        attachSource($('#quality-select').value, { resume: position, playing: true });
+      } catch (error) { if (state.player === player) showPlayerError(error.message); }
+      break;
+    }
+    case 'play-video': if (state.player) { hidePlayerStatus(); state.player.video.play().catch(() => showPlayerError('Браузер не смог запустить видео. Нажми кнопку воспроизведения в плеере.')); } break;
+    case 'skip-opening': if (state.player?.episode.opening) state.player.video.currentTime = state.player.episode.opening.endAt; break;
+    case 'cinema': {
+      const active = document.body.classList.toggle('cinema');
+      button.setAttribute('aria-pressed', String(active));
+      break;
+    }
+    case 'remove-history': delete state.library.history[alias]; saveLibrary(); renderHistory(); toast('Убрали из истории'); break;
+    case 'clear-history': {
+      // Reversible: the current visit keeps a snapshot so accidental clicks can be undone.
+      state.historyUndo = state.library.history;
+      state.library.history = {};
+      saveLibrary();
+      renderHistory();
+      const target = $('#toast');
+      toast('История очищена');
+      target.append(' ');
+      const undo = document.createElement('button');
+      undo.textContent = 'Отменить';
+      undo.dataset.action = 'undo-history';
+      target.append(undo);
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => target.classList.remove('visible'), 8000);
+      break;
+    }
+    case 'undo-history': if (state.historyUndo) { state.library.history = state.historyUndo; state.historyUndo = null; saveLibrary(); if (state.view === 'history') renderHistory(); toast('История восстановлена'); } break;
+  }
+});
+
+$('#search-form').addEventListener('submit', event => {
+  event.preventDefault();
+  submitSearch($('#global-search').value);
+});
+
+document.addEventListener('change', event => {
+  if (event.target.closest('#catalog-filters')) {
+    const form = $('#catalog-filters');
+    const options = Object.fromEntries(new FormData(form));
+    options.q = parseRoute().params.get('q') || '';
+    navigate(catalogRoute(options));
+  }
+  if (event.target.id === 'quality-select' && state.player) {
+    state.settings.quality = event.target.value;
+    saveStorage(SETTINGS, state.settings);
+    saveProgress(true);
+    const player = state.player;
+    attachSource(event.target.value, { resume: player.video.currentTime, playing: !player.video.paused });
+  }
+  if (event.target.id === 'auto-next') {
+    state.settings.autoNext = event.target.checked;
+    saveStorage(SETTINGS, state.settings);
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName) || event.target.isContentEditable) return;
+  if (event.key === '/' && !detailDialog.open && !aboutDialog.open && !accountDialog.open) { event.preventDefault(); $('#global-search').focus(); return; }
+  const player = state.player;
+  if (!player || detailDialog.open || aboutDialog.open || accountDialog.open) return;
+  if (event.code === 'Space' || event.key.toLowerCase() === 'k') { event.preventDefault(); togglePlayback(); }
+  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); seekPlayer(event.key === 'ArrowRight' ? 10 : -10); }
+  if (event.key.toLowerCase() === 'm') player.video.muted = !player.video.muted;
+  if (event.key.toLowerCase() === 'n') moveEpisode(1);
+  if (event.key.toLowerCase() === 'f') {
+    togglePlayerFullscreen();
+  }
+});
+
+detailDialog.addEventListener('cancel', event => { event.preventDefault(); closeDetail(); });
+for (const dialog of [detailDialog, aboutDialog]) {
+  dialog.addEventListener('close', syncDialogBody);
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+    if (dialog === detailDialog) closeDetail(); else { dialog.close(); syncDialogBody(); }
+  });
+}
+
+window.addEventListener('hashchange', routeChanged);
+window.addEventListener('pagehide', () => saveProgress(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveProgress(true); });
+window.addEventListener('storage', event => {
+  if (event.key !== STORAGE || state.account.user) return;
+  const next = readStorage(STORAGE, {});
+  state.library = { favorites: Array.isArray(next.favorites) ? next.favorites : [], history: next.history || {} };
+  remember(state.library.favorites);
+  remember(Object.values(state.library.history).map(entry => entry.release));
+  updateFavoriteButtons();
+  if (state.view === 'favorites') renderFavorites();
+  if (state.view === 'history') renderHistory();
+});
+
+document.addEventListener('error', event => {
+  const img = event.target;
+  if (img.tagName !== 'IMG' || img.dataset.fallback) return;
+  img.dataset.fallback = 'true';
+  img.src = '/assets/favicon.svg';
+  img.classList.add('image-fallback');
+}, true);
+
+async function boot() {
+  paintIcons();
+  updateFavoriteButtons();
+  const hour = new Date().getHours();
+  $('#greeting').textContent = hour >= 5 && hour < 12 ? 'Доброе утро. Хорошая история уже ждёт' : hour >= 12 && hour < 18 ? 'Немного времени для любимых историй' : 'Хороший вечер начинается здесь';
+  state.account.initializing = request('/account/me', { timeout: 4_000 })
+    .then(setAccount)
+    .catch(() => { setAccount({ user: null }); toast('Аккаунт пока недоступен. Можно смотреть как гость и войти позже.'); })
+    .finally(() => { state.account.initializing = null; });
+  try {
+    let home;
+    try { home = JSON.parse($('#home-bootstrap')?.textContent || 'null'); } catch {}
+    if (!home?.popular?.length || !Array.isArray(home.latest)) home = await request('/data/home', { timeout: 8_000 });
+    state.home = home;
+    remember([...state.home.popular, ...state.home.latest]);
+    $$('[data-startup-control]').forEach(control => { control.disabled = false; control.removeAttribute('data-startup-control'); });
+    document.documentElement.dataset.appReady = 'true';
+    $('#startup-loading')?.remove();
+    routeChanged();
+  } catch (error) {
+    main.innerHTML = emptyState('Не получилось открыть кинотеатр', error.message, 'refresh', 'retry-app', 'Попробовать ещё раз');
+  }
+}
+

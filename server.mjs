@@ -1,0 +1,204 @@
+import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { randomBytes, createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { ROOT, getCatalog, getRelease, SourceError } from './lib/source.mjs';
+import { createMediaRelay } from './lib/media.mjs';
+import { createAccounts, AccountError } from './lib/accounts.mjs';
+import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
+import { tunnelState, isTunnelRequest } from './lib/public-access.mjs';
+import { createPage } from './lib/page.mjs';
+
+const tls = await getTLS();
+const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'));
+const media = createMediaRelay(randomBytes(32));
+const PUBLIC = path.join(ROOT, 'public');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
+const page = await createPage(PUBLIC);
+const application = Buffer.from((await Promise.all(['upgrade.js', 'app.js', 'account.js', 'extras.js', 'player.js', 'experience.js'].map(file => readFile(path.join(PUBLIC, file), 'utf8')))).join('\n;\n'));
+const applicationGzip = gzipSync(application, { level: 9 });
+const applicationETag = createHash('sha256').update(application).digest('hex').slice(0, 24);
+const compressedAssets = new Map();
+
+function acceptsGzip(req) {
+  return String(req.headers['accept-encoding'] || '').split(',').some(value => {
+    const [encoding, ...parameters] = value.trim().split(';');
+    return encoding === 'gzip' && !parameters.some(parameter => /^q\s*=\s*0(?:\.0*)?$/.test(parameter.trim()));
+  });
+}
+
+function json(res, status, data, req) {
+  const body = JSON.stringify(data);
+  const compress = req && body.length > 1024 && acceptsGzip(req);
+  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...(req ? { Vary: 'Accept-Encoding' } : {}), ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
+  res.end(compress ? gzipSync(body) : body);
+}
+
+function forClient(release) {
+  return {
+    ...release,
+    episodes: release.episodes.map(episode => ({
+      ...episode,
+      sources: release.restriction ? {} : Object.fromEntries(Object.entries(episode.sources).map(([quality, url]) => [quality, media.wrap(url)]).filter(([, url]) => url)),
+    })),
+  };
+}
+
+async function handleRequest(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' ${page.scriptHash}; style-src 'self' ${page.styleHash}; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
+  try {
+    const host = new URL(`https://${req.headers.host || ''}`);
+    if (!ALLOWED_HOSTS.has(host.hostname)) {
+      const tunnel = await tunnelState();
+      req.publicTunnel = isTunnelRequest(req, tunnel);
+      if (!req.publicTunnel) return json(res, 421, { error: 'Недопустимый адрес сайта.' });
+      req.tunnelProvider = tunnel.provider;
+    }
+    const url = new URL(req.url, `https://${req.headers.host}`);
+
+    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
+    if (!req.socket.encrypted) {
+      if (!['GET', 'HEAD'].includes(req.method)) return json(res, 426, { error: 'Для входа и регистрации открой сайт через HTTPS.' });
+      if (req.socket.remoteAddress === '127.0.0.1' && ['127.0.0.1', 'localhost'].includes(host.hostname)) {
+        if (url.pathname === '/') {
+          const html = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>YORU — открываем кинотеатр</title><p>Переносим гостевую коллекцию и открываем YORU…</p><p><a href="https://${host.hostname}:${HTTPS_PORT}/">Открыть YORU</a></p><script src="/upgrade.js" data-https-port="${HTTPS_PORT}"></script></html>`;
+          res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
+          return res.end(req.method === 'HEAD' ? undefined : html);
+        }
+        if (url.pathname === '/upgrade.js') {
+          res.writeHead(200, { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-store' });
+          return res.end(req.method === 'HEAD' ? undefined : await readFile(path.join(PUBLIC, 'upgrade.js')));
+        }
+      }
+      res.writeHead(308, { Location: `https://${host.hostname}:${HTTPS_PORT}${url.pathname}${url.search}`, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (await accounts.handle(req, res, url.pathname, json)) return;
+    if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' });
+
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      const home = await readFile(path.join(ROOT, 'data', 'home.json'), 'utf8').then(JSON.parse).catch(() => null);
+      const html = Buffer.from(page.render(home));
+      const compress = acceptsGzip(req);
+      const body = compress ? gzipSync(html) : html;
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': body.length, 'Cache-Control': 'no-store', Vary: 'Accept-Encoding', ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
+
+    if (url.pathname === '/data/home') {
+      let home;
+      try { home = JSON.parse(await readFile(path.join(ROOT, 'data', 'home.json'), 'utf8')); }
+      catch { const catalog = await getCatalog(); home = { featured: catalog.items[0]?.alias, popular: catalog.items, latest: catalog.items, total: catalog.total }; }
+      return json(res, 200, home, req);
+    }
+
+    if (url.pathname === '/data/catalog') {
+      const options = Object.fromEntries(url.searchParams);
+      if (options.provider && options.provider !== 'anilibria') return json(res, 400, { error: 'В YORU доступна озвучка AniLibria.' });
+      return json(res, 200, await getCatalog(options), req);
+    }
+
+    if (url.pathname.startsWith('/data/release/')) {
+      const alias = decodeURIComponent(url.pathname.slice('/data/release/'.length));
+      if (/^(?:anidub|animevost)-/.test(alias)) return json(res, 410, { error: 'Эта озвучка больше не доступна в YORU. Найди аниме в каталоге AniLibria.' });
+      const release = await getRelease(alias);
+      return json(res, 200, forClient(release), req);
+    }
+
+    if (url.pathname.startsWith('/media/')) {
+      const remote = media.unwrap(url.pathname.slice('/media/'.length));
+      if (!remote) return json(res, 403, { error: 'Недопустимый адрес медиа.' });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 35_000);
+      res.on('close', () => controller.abort());
+      try {
+        const headers = { 'User-Agent': 'Mozilla/5.0 Yoru/1.0', Referer: 'https://www.aniliberty.top/' };
+        if (req.headers.range && /^bytes=\d*-\d*$/.test(req.headers.range)) headers.Range = req.headers.range;
+        const upstream = await media.fetchUpstream(remote, { headers, signal: controller.signal });
+        if (!upstream.ok) {
+          await upstream.body?.cancel();
+          return json(res, upstream.status === 404 ? 404 : 502, { error: 'Видеосервер AniLibria временно недоступен.' });
+        }
+        const isPlaylist = new URL(remote).pathname.endsWith('.m3u8');
+        if (isPlaylist) {
+          const text = media.rewritePlaylist(await upstream.text(), remote);
+          res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'private, max-age=60' });
+          return res.end(req.method === 'HEAD' ? undefined : text);
+        }
+        const responseHeaders = { 'Content-Type': upstream.headers.get('content-type') || 'video/mp2t', 'Cache-Control': 'private, max-age=3600' };
+        for (const key of ['content-length', 'content-range', 'accept-ranges']) {
+          if (upstream.headers.has(key)) responseHeaders[key] = upstream.headers.get(key);
+        }
+        res.writeHead(upstream.status, responseHeaders);
+        if (req.method === 'HEAD') { await upstream.body?.cancel(); return res.end(); }
+        await pipeline(Readable.fromWeb(upstream.body), res);
+        return;
+      } finally { clearTimeout(timeout); }
+    }
+
+    if (url.pathname === '/application.js') {
+      const compress = acceptsGzip(req);
+      const etag = `"${applicationETag}${compress ? '-gzip' : ''}"`;
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('ETag', etag);
+      if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
+      const body = compress ? applicationGzip : application;
+      res.writeHead(200, { 'Content-Type': MIME['.js'], 'Content-Length': body.length, ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
+
+    const requested = url.pathname === '/vendor/hls.min.js'
+      ? path.join(ROOT, 'node_modules', 'hls.js', 'dist', 'hls.min.js')
+      : path.resolve(PUBLIC, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
+    if (!requested.startsWith(`${PUBLIC}${path.sep}`) && url.pathname !== '/vendor/hls.min.js') return json(res, 403, { error: 'Доступ запрещён.' });
+    const info = await stat(requested).catch(() => null);
+    if (!info?.isFile()) return json(res, 404, { error: 'Страница не найдена.' });
+    const compress = info.size > 1024 && /\.(?:js|css|svg|json)$/.test(requested) && acceptsGzip(req);
+    const etag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}${compress ? '-gzip' : ''}"`;
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
+    if (compress) {
+      let cached = compressedAssets.get(requested);
+      if (cached?.etag !== etag) {
+        cached = { etag, body: gzipSync(await readFile(requested)) };
+        compressedAssets.set(requested, cached);
+      }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(requested)] || 'application/octet-stream', 'Content-Length': cached.body.length, 'Content-Encoding': 'gzip', 'Cache-Control': url.pathname.startsWith('/assets/') || url.pathname.startsWith('/vendor/') ? 'public, max-age=86400' : 'no-cache', ETag: etag });
+      return res.end(req.method === 'HEAD' ? undefined : cached.body);
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(requested)] || 'application/octet-stream', 'Content-Length': info.size, 'Cache-Control': url.pathname.startsWith('/assets/') || url.pathname.startsWith('/vendor/') ? 'public, max-age=86400' : 'no-cache', ETag: etag });
+    if (req.method === 'HEAD') return res.end();
+    await pipeline(createReadStream(requested), res);
+  } catch (error) {
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) return res.destroy();
+    if (!(error instanceof SourceError) && !(error instanceof AccountError)) console.error(error.message);
+    json(res, error.status || 502, { error: error instanceof SourceError || error instanceof AccountError ? error.message : 'Не удалось загрузить данные. Попробуйте ещё раз.' });
+  }
+}
+
+const servers = [];
+for (const address of BIND_ADDRESSES) {
+  for (const [secure, port] of [[false, HTTP_PORT], [true, HTTPS_PORT]]) {
+    const server = secure ? https.createServer(tls, handleRequest) : http.createServer(handleRequest);
+    server.requestTimeout = 45_000;
+    server.headersTimeout = 15_000;
+    server.maxHeadersCount = 60;
+    server.listen(port, address, () => console.log(`YORU — ${secure ? 'https' : 'http'}://${address}:${port}`));
+    server.on('error', error => {
+      console.error(error.code === 'EADDRINUSE' ? `Порт ${port} занят на ${address}.` : error.message);
+      process.exitCode = 1;
+    });
+    servers.push(server);
+  }
+}

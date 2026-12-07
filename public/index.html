@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#111116">
+    <meta name="description" content="YORU — твоё время для аниме. Любимые истории в озвучке AniLibria, удобный плеер и коллекция, которая всегда рядом.">
+    <title>YORU — время для аниме</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+    <!--yoru:styles-->
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Перейти к содержимому</a>
+    <aside class="sidebar" aria-label="Главное меню">
+      <a class="brand" href="#/" aria-label="YORU — главная">
+        <svg class="brand-mark" viewBox="0 0 32 34" fill="none" aria-hidden="true"><path d="M3 5 15 15 29 2 21 20 17 32 12 20 3 5Z" fill="currentColor"/><path d="m15 15 2 17 4-12L29 2 15 15Z" fill="#8d7ace"/></svg>
+        <span>yoru<span class="brand-dot">.</span></span>
+      </a>
+      <p class="sidebar-caption">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p>
+      <div class="nav-label">ОБЗОР</div>
+      <nav class="main-nav">
+        <a href="#/" data-nav="home"><span data-icon="home"></span><span>Главная</span></a>
+        <a href="#/catalog" data-nav="catalog"><span data-icon="grid"></span><span>Каталог аниме</span></a>
+        <button type="button" data-action="random" disabled data-startup-control><span data-icon="shuffle"></span><span>Случайное аниме</span></button>
+      </nav>
+      <div class="nav-label library-label">МОЯ КОЛЛЕКЦИЯ</div>
+      <nav class="main-nav">
+        <a href="#/favorites" data-nav="favorites"><span data-icon="bookmark"></span><span>Избранное</span><span class="nav-count" id="favorite-count" hidden>0</span></a>
+        <a href="#/history" data-nav="history"><span data-icon="history"></span><span>История просмотра</span></a>
+        <a href="#/account" data-nav="account"><span data-icon="user"></span><span id="account-nav-label">Мой аккаунт</span></a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="voice-note"><span class="voice-icon" data-icon="headphones"></span><span>В любимой озвучке<strong>AniLibria</strong></span><span class="online-dot" aria-label="Озвучка AniLibria"></span></div>
+        <button class="about-button" type="button" data-action="about" disabled data-startup-control><span data-icon="info"></span>О проекте<span data-icon="arrow-up-right"></span></button>
+        <span class="sidebar-footnote">Сделай вечер чуть уютнее <span aria-hidden="true">✦</span></span>
+      </div>
+    </aside>
+
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="mobile-brand" href="#/">yoru<span>.</span></a>
+        <div class="topbar-greeting"><span class="greeting-dot"></span><span id="greeting">Хороший вечер начинается здесь</span></div>
+        <form class="search-form" id="search-form" role="search">
+          <span data-icon="search"></span>
+          <input id="global-search" name="q" type="search" placeholder="Найти своё аниме…" aria-label="Найти аниме" autocomplete="off" enterkeyhint="search" maxlength="150" aria-controls="search-suggestions" aria-expanded="false" disabled data-startup-control>
+          <button class="search-clear" type="button" data-action="clear-search" aria-label="Очистить поиск" hidden><span data-icon="x"></span></button>
+          <kbd aria-hidden="true">/</kbd>
+          <div id="search-suggestions" class="search-suggestions" aria-label="Недавние поиски" hidden></div>
+        </form>
+        <button class="profile-button" id="profile-button" type="button" data-action="account" aria-label="Войти в аккаунт" title="Войти в аккаунт" disabled data-startup-control><span data-icon="user"></span></button>
+      </header>
+      <div id="startup-loading" class="startup-notice" role="status"><span>Подключаем кинотеатр…</span><a href="?reload=1">Открыть заново</a></div>
+      <main id="main" tabindex="-1"><!--yoru:home--></main>
+      <footer class="site-footer"><a class="footer-brand" href="#/">yoru.</a><span>Истории, в которые хочется вернуться.</span><a href="https://www.aniliberty.top/" target="_blank" rel="noopener noreferrer">Озвучка AniLibria <span data-icon="arrow-up-right"></span></a></footer>
+    </div>
+
+    <nav class="mobile-nav" aria-label="Мобильная навигация">
+      <a href="#/" data-nav="home"><span data-icon="home"></span><span>Главная</span></a>
+      <a href="#/catalog" data-nav="catalog"><span data-icon="grid"></span><span>Каталог</span></a>
+      <a href="#/favorites" data-nav="favorites"><span data-icon="bookmark"></span><span>Избранное</span></a>
+      <a href="#/history" data-nav="history"><span data-icon="history"></span><span>История</span></a>
+    </nav>
+
+    <dialog id="detail-dialog" class="detail-dialog" aria-label="Об аниме"></dialog>
+    <dialog id="account-dialog" class="account-dialog" aria-labelledby="account-dialog-title"></dialog>
+    <dialog id="discovery-dialog" class="discovery-dialog" aria-labelledby="discovery-title"></dialog>
+    <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
+      <button class="icon-button dialog-close" type="button" data-action="close-about" aria-label="Закрыть"><span data-icon="x"></span></button>
+      <span class="eyebrow">ПРИЯТНО ПОЗНАКОМИТЬСЯ</span>
+      <h2 id="about-title">Твой маленький<br>мир аниме<span class="accent">.</span></h2>
+       <p>YORU — независимый кинотеатр для историй, которые тебе нравятся. Открывай аниме в озвучке AniLibria / AniLiberty и смотри в своём ритме.</p>
+      <div class="about-feature"><span data-icon="headphones"></span><div><strong>Знакомые голоса</strong><p>Серии воспроизводятся с видеосерверов команды озвучки. Для просмотра нужен интернет и доступный источник.</p></div></div>
+      <div class="about-feature"><span data-icon="bookmark"></span><div><strong>Всё любимое — под рукой</strong><p>Войди в аккаунт, чтобы сохранить коллекцию и продолжить просмотр на другом устройстве. В гостевом режиме история остаётся в этом браузере.</p></div></div>
+      <div class="about-feature"><span data-icon="moon"></span><div><strong>В твоём ритме</strong><p>Выбирай качество, продолжай с того же места и переходи к следующей серии одним нажатием.</p></div></div>
+      <a class="button primary" href="https://www.aniliberty.top/" target="_blank" rel="noopener noreferrer">Поддержать команду AniLibria <span data-icon="arrow-up-right"></span></a>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <noscript><p class="noscript">Включи JavaScript, чтобы пользоваться поиском и смотреть аниме.</p></noscript>
+    <!--yoru:bootstrap-->
+    <!--yoru:guard-->
+    <script src="/application.js" async></script>
+  </body>
+</html>
