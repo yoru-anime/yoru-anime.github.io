@@ -22,11 +22,12 @@
     "test:tunnel-video": "node scripts/check-tunnel-video.mjs"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": "24.x"
   },
   "dependencies": {
     "devalue": "6.0.4",
     "hls.js": "1.7.4",
+    "pg": "8.16.3",
     "selfsigned": "5.5.0"
   },
   "devDependencies": {

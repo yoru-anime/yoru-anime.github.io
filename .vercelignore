@@ -1,0 +1,14 @@
+private/
+.env
+.env.*
+!.env.example
+.cache/
+verification/
+dist/
+node_modules/
+tests/
+YORU-certificate.cer
+connection.txt
+public-url.txt
+server.pid
+*.log

@@ -11,3 +11,4 @@ public-url.txt
 .env.*
 !.env.example
 dist/
+.vercel/

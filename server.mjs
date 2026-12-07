@@ -16,14 +16,15 @@ import { createPage } from './lib/page.mjs';
 import { createApplication } from './lib/application.mjs';
 import { readDeployment } from './lib/deployment.mjs';
 import { appendVary, createFrontendAccess } from './lib/frontend-access.mjs';
-import { createHostedAccess, isSecureRequest } from './lib/hosting.mjs';
+import { createHostedAccess, createVercelAccess, isSecureRequest } from './lib/hosting.mjs';
 
-const hosted = createHostedAccess();
+const serverless = process.env.VERCEL === '1';
+const hosted = serverless ? createVercelAccess() : createHostedAccess();
 const tls = hosted ? null : await getTLS();
 const deployment = await readDeployment();
 const frontendAccess = createFrontendAccess(deployment.siteOrigin);
-const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin, passwordJobs: hosted ? 1 : 2 });
-const media = createMediaRelay(randomBytes(32));
+const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin, passwordJobs: hosted ? 1 : 2, databaseUrl: process.env.YORU_DATABASE_URL || '', initializeDatabase: !serverless });
+const media = createMediaRelay(process.env.YORU_MEDIA_SECRET ? Buffer.from(process.env.YORU_MEDIA_SECRET, 'hex') : randomBytes(32));
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
 const page = await createPage(PUBLIC);
@@ -57,7 +58,7 @@ function forClient(release) {
   };
 }
 
-async function handleRequest(req, res) {
+export async function handleRequest(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -205,7 +206,7 @@ async function handleRequest(req, res) {
 }
 
 const servers = [];
-for (const address of hosted ? [hosted.address] : BIND_ADDRESSES) {
+for (const address of serverless ? [] : hosted ? [hosted.address] : BIND_ADDRESSES) {
   for (const [secure, port] of hosted ? [[false, hosted.port]] : [[false, HTTP_PORT], [true, HTTPS_PORT]]) {
     const server = secure ? https.createServer(tls, handleRequest) : http.createServer(handleRequest);
     server.requestTimeout = 45_000;
@@ -227,8 +228,10 @@ async function shutdown() {
   const deadline = setTimeout(() => process.exit(1), 25_000);
   deadline.unref();
   await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
-  accounts.close();
+  await accounts.close();
   clearTimeout(deadline);
 }
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+if (!serverless) {
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
