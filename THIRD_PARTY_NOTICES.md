@@ -5,7 +5,7 @@
 - **Мобильная версия иллюстрации:** `public/assets/frieren-mobile.webp` получена уменьшением того же оригинала; самостоятельная новая иллюстрация не создавалась.
 - **Шрифт Onest:** Google Fonts, <https://github.com/google/fonts/tree/main/ofl/onest>, SIL Open Font License 1.1. Локальные подмножества WOFF2 для кириллицы и латиницы получены через `fonts.gstatic.com` (Onest v11); лицензия — `public/assets/onest-OFL.txt`.
 - **Шрифт Manrope:** Google Fonts, <https://github.com/google/fonts/tree/main/ofl/manrope>, SIL Open Font License 1.1. Текст лицензии: `public/assets/manrope-OFL.txt`.
-- **hls.js 1.7.4:** <https://github.com/video-dev/hls.js>, Apache-2.0. Подключается локально из `node_modules/hls.js/dist/hls.min.js`; лицензия поставляется в npm-пакете.
+- **hls.js 1.7.4:** <https://github.com/video-dev/hls.js>, Apache-2.0. Подключается локально из `node_modules/hls.js/dist/hls.min.js`; лицензия поставляется в npm-пакете и копируется в сборку Pages как `vendor/hls.js-LICENSE.txt`.
 - **devalue 6.0.4:** <https://github.com/sveltejs/devalue>, MIT. Используется на сервере для безопасного декодирования данных Nuxt.
 - **Playwright 1.65.2:** <https://github.com/microsoft/playwright>, Apache-2.0. Используется только при проверке интерфейса.
 - **selfsigned 5.5.0:** <https://github.com/jfromaniello/selfsigned>, MIT. Создание собственного HTTPS-сертификата для домашнего сервера.

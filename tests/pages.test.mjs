@@ -22,6 +22,7 @@ test('Pages build is a standalone website with strict CSP and no server or priva
   assert.doesNotMatch(html, /<!--yoru:|unsafe-inline|localhost-key|accounts\.sqlite/);
   new vm.Script(await readFile(path.join(outputDirectory, 'application.js'), 'utf8'));
   assert.ok((await readFile(path.join(outputDirectory, 'vendor', 'hls.min.js'))).length > 100000);
+  assert.match(await readFile(path.join(outputDirectory, 'vendor', 'hls.js-LICENSE.txt'), 'utf8'), /Apache License/);
   const manifest = JSON.parse(await readFile(path.join(outputDirectory, 'build.json'), 'utf8'));
   assert.equal(manifest.sourceCommit, 'test-commit');
   assert.equal(manifest.backendOrigin, deployment.backendOrigin);

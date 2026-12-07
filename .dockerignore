@@ -1,0 +1,16 @@
+*
+!package.json
+!package-lock.json
+!server.mjs
+!deploy.config.json
+!lib/
+!lib/*.mjs
+!public/
+!public/**
+!data/
+!data/home.json
+!scripts/
+!scripts/sync-catalog.mjs
+!scripts/backup-accounts.mjs
+!deploy/
+!deploy/Dockerfile

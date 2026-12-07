@@ -15,9 +15,13 @@ const repository = remote.match(/^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git
 if (!repository) throw new Error('An HTTPS GitHub origin is required.');
 const config = await readDeployment();
 const tunnel = await tunnelState();
-const build = await buildPages({ sourceCommit, deployment: { ...config, backendOrigin: tunnel?.url || config.backendOrigin } });
+const useTunnel = process.argv.includes('--tunnel');
+if (useTunnel && !tunnel) throw new Error('No active public tunnel was found.');
+const build = await buildPages({ sourceCommit, deployment: { ...config, backendOrigin: useTunnel ? tunnel.url : config.backendOrigin } });
 const response = await fetch(`${build.backendOrigin}/health`, { headers: { Origin: build.siteOrigin, 'tunnl-skip-browser-warning': '1', 'X-FxTunnel-Skip-Warning': '1' }, signal: AbortSignal.timeout(20000) });
 if (!response.ok || response.headers.get('access-control-allow-origin') !== build.siteOrigin || !(await response.json()).ok) throw new Error('The backend is not ready for this Pages origin.');
+const preflight = await fetch(`${build.backendOrigin}/account/library`, { method: 'OPTIONS', redirect: 'manual', headers: { Origin: build.siteOrigin, 'User-Agent': 'Mozilla/5.0 Yoru Deployment Check', 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,x-yoru-request,x-csrf-token' }, signal: AbortSignal.timeout(20000) });
+if (preflight.status !== 204 || preflight.headers.get('access-control-allow-origin') !== build.siteOrigin || preflight.headers.get('access-control-allow-credentials') !== 'true') throw new Error('The public backend must accept browser CORS preflights without redirects before Pages can be published.');
 const temporaryRoot = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : os.tmpdir();
 await mkdir(temporaryRoot, { recursive: true });
 const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-publish-'));

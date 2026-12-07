@@ -3,23 +3,25 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
+import { request as httpRequest } from 'node:http';
 import { readFile, writeFile, mkdir, mkdtemp, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { ROOT } from '../lib/source.mjs';
-import { readDeployment } from '../lib/deployment.mjs';
+import { httpsOrigin } from '../lib/deployment.mjs';
 import { buildPages } from '../lib/pages.mjs';
 
 const live = Boolean(process.env.SITE_URL);
-const config = await readDeployment();
+const hosted = !live && process.env.YORU_TEST_HOSTED === '1';
+const reportName = live ? 'pages-live' : hosted ? 'pages-hosted' : 'pages-local';
 const site = process.env.SITE_URL || 'https://localhost:4374';
-const backend = live ? config.backendOrigin : 'https://127.0.0.1:4474';
+const backend = live ? httpsOrigin((await (await fetch(`${site}/build.json`, { cache: 'no-store', signal: AbortSignal.timeout(15000) })).json()).backendOrigin) : 'https://127.0.0.1:4474';
 const temporaryRoot = path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode');
 const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-check-'));
-const report = { site, backend, live, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
+const report = { site, backend, live, hosted, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
 const username = `pages_${randomBytes(6).toString('hex')}`;
 const password = randomBytes(24).toString('base64url');
-let serverProcess, staticServer, browser, userId;
+let serverProcess, staticServer, backendProxy, browser, userId;
 const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
@@ -27,7 +29,7 @@ try {
   if (!live) {
     const artifact = path.join(directory, 'site');
     await buildPages({ outputDirectory: artifact, deployment: { siteOrigin: site, backendOrigin: backend } });
-    serverProcess = spawn(process.execPath, ['server.mjs'], { cwd: ROOT, env: { ...process.env, HOST: '127.0.0.1', PORT: '4473', HTTPS_PORT: '4474', YORU_DATA_DIR: directory, YORU_FRONTEND_ORIGIN: site }, stdio: ['ignore', 'pipe', 'inherit'] });
+    serverProcess = spawn(process.execPath, ['server.mjs'], { cwd: ROOT, env: { ...process.env, HOST: '127.0.0.1', PORT: '4473', HTTPS_PORT: '4474', YORU_DATA_DIR: directory, YORU_FRONTEND_ORIGIN: site, YORU_PUBLIC_ORIGIN: hosted ? backend : '', YORU_PROXY_ADDRESSES: '127.0.0.1,::1' }, stdio: ['ignore', 'pipe', 'inherit'] });
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Isolated backend startup timed out')), 15000);
       serverProcess.on('error', error => { clearTimeout(timer); reject(error); });
@@ -35,6 +37,18 @@ try {
       serverProcess.stdout.on('data', bytes => { if (String(bytes).includes(backend)) { clearTimeout(timer); resolve(); } });
     });
     const tls = { key: await readFile(path.join(ROOT, 'private', 'localhost-key.pem')), cert: await readFile(path.join(ROOT, 'private', 'localhost-cert.pem')) };
+    if (hosted) {
+      backendProxy = createServer(tls, (req, res) => {
+        const upstream = httpRequest({ hostname: '127.0.0.1', port: 4473, path: req.url, method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-real-ip': req.socket.remoteAddress } }, response => {
+          res.writeHead(response.statusCode, response.headers);
+          response.pipe(res);
+        });
+        upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+        res.on('close', () => upstream.destroy());
+        req.pipe(upstream);
+      });
+      await new Promise(resolve => backendProxy.listen(4474, '127.0.0.1', resolve));
+    }
     staticServer = createServer(tls, async (req, res) => {
       const url = new URL(req.url, site);
       const file = path.resolve(artifact, `.${url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)}`);
@@ -59,7 +73,7 @@ try {
   assert.equal(await page.evaluate(() => BACKEND_ORIGIN), backend);
   assert.ok(await page.locator('script[src*="application.js?v="]').count());
   assert.match(await page.locator('body').evaluate(body => getComputedStyle(body).fontFamily), /Onest/);
-  await page.screenshot({ path: path.join(output, live ? 'pages-live-desktop.png' : 'pages-local-desktop.png'), fullPage: true });
+  await page.screenshot({ path: path.join(output, `${reportName}-desktop.png`), fullPage: true });
   check('The actual static build serves the YORU home, Onest fonts and application on the Pages origin');
   await page.locator('#global-search').fill('5 невест');
   await page.locator('#search-form').evaluate(form => form.requestSubmit());
@@ -123,7 +137,7 @@ try {
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: width < 500 ? 844 : 1000 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `Layout overflows at ${width}`);
-    if (width === 390) await page.screenshot({ path: path.join(output, live ? 'pages-live-mobile.png' : 'pages-local-mobile.png'), fullPage: true });
+    if (width === 390) await page.screenshot({ path: path.join(output, `${reportName}-mobile.png`), fullPage: true });
   }
   check('The hosted interface fits 320, 390, 768 and 1440px');
   const denied = await fetch(`${backend}/data/home`, { headers: { Origin: 'https://evil.example', 'tunnl-skip-browser-warning': '1' }, signal: AbortSignal.timeout(20000) });
@@ -149,13 +163,15 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  if (live && userId) {
-    const db = new DatabaseSync(path.join(ROOT, 'private', 'accounts.sqlite'));
+  if (live && userId && process.env.YORU_TEST_DATABASE) {
+    const db = new DatabaseSync(path.resolve(process.env.YORU_TEST_DATABASE));
     try { db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;'); db.prepare('DELETE FROM users WHERE id=? AND username=?').run(userId, username); }
     finally { db.close(); }
   }
   serverProcess?.kill();
+  if (backendProxy) { backendProxy.closeAllConnections(); await new Promise(resolve => backendProxy.close(resolve)); }
   if (staticServer) { staticServer.closeAllConnections(); await new Promise(resolve => staticServer.close(resolve)); }
   report.finishedAt = new Date().toISOString();
-  await writeFile(path.join(output, live ? 'pages-live-browser-report.json' : 'pages-local-browser-report.json'), JSON.stringify(report, null, 2));
+  if (live && userId) report.testAccount = { id: userId, username, cleanupDatabaseProvided: Boolean(process.env.YORU_TEST_DATABASE) };
+  await writeFile(path.join(output, `${reportName}-browser-report.json`), JSON.stringify(report, null, 2));
 }

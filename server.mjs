@@ -16,11 +16,13 @@ import { createPage } from './lib/page.mjs';
 import { createApplication } from './lib/application.mjs';
 import { readDeployment } from './lib/deployment.mjs';
 import { appendVary, createFrontendAccess } from './lib/frontend-access.mjs';
+import { createHostedAccess, isSecureRequest } from './lib/hosting.mjs';
 
-const tls = await getTLS();
+const hosted = createHostedAccess();
+const tls = hosted ? null : await getTLS();
 const deployment = await readDeployment();
 const frontendAccess = createFrontendAccess(deployment.siteOrigin);
-const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin });
+const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin, passwordJobs: hosted ? 1 : 2 });
 const media = createMediaRelay(randomBytes(32));
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
@@ -62,8 +64,13 @@ async function handleRequest(req, res) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' ${page.scriptHash}; style-src 'self' ${page.styleHash}; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
   try {
+    if (hosted) {
+      const denied = hosted.check(req);
+      if (denied) return json(res, denied.status, { error: denied.error });
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
     const host = new URL(`https://${req.headers.host || ''}`);
-    if (!ALLOWED_HOSTS.has(host.hostname)) {
+    if (!hosted && !ALLOWED_HOSTS.has(host.hostname)) {
       const tunnel = await tunnelState();
       req.publicTunnel = isTunnelRequest(req, tunnel);
       if (!req.publicTunnel) return json(res, 421, { error: 'Недопустимый адрес сайта.' });
@@ -71,8 +78,8 @@ async function handleRequest(req, res) {
     }
     const url = new URL(req.url, `https://${req.headers.host}`);
 
-    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method) && !req.socket.encrypted) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true });
-    if (!req.socket.encrypted) {
+    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method) && !isSecureRequest(req)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true });
+    if (!isSecureRequest(req)) {
       if (!['GET', 'HEAD'].includes(req.method)) return json(res, 426, { error: 'Для входа и регистрации открой сайт через HTTPS.' });
       if (req.socket.remoteAddress === '127.0.0.1' && ['127.0.0.1', 'localhost'].includes(host.hostname)) {
         if (url.pathname === '/') {
@@ -91,7 +98,7 @@ async function handleRequest(req, res) {
     const access = frontendAccess.check(req, res, url.pathname);
     if (access?.status === 204) { res.writeHead(204); return res.end(); }
     if (access) return json(res, access.status, { error: access.error }, req);
-    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
+    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!hosted && !req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
     if (await accounts.handle(req, res, url.pathname, json)) return;
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' });
 
@@ -198,13 +205,13 @@ async function handleRequest(req, res) {
 }
 
 const servers = [];
-for (const address of BIND_ADDRESSES) {
-  for (const [secure, port] of [[false, HTTP_PORT], [true, HTTPS_PORT]]) {
+for (const address of hosted ? [hosted.address] : BIND_ADDRESSES) {
+  for (const [secure, port] of hosted ? [[false, hosted.port]] : [[false, HTTP_PORT], [true, HTTPS_PORT]]) {
     const server = secure ? https.createServer(tls, handleRequest) : http.createServer(handleRequest);
     server.requestTimeout = 45_000;
     server.headersTimeout = 15_000;
     server.maxHeadersCount = 60;
-    server.listen(port, address, () => console.log(`YORU — ${secure ? 'https' : 'http'}://${address}:${port}`));
+    server.listen(port, address, () => console.log(`YORU — ${secure ? 'https' : 'http'}://${address}:${port}${hosted ? ` → ${hosted.origin}` : ''}`));
     server.on('error', error => {
       console.error(error.code === 'EADDRINUSE' ? `Порт ${port} занят на ${address}.` : error.message);
       process.exitCode = 1;
@@ -212,3 +219,16 @@ for (const address of BIND_ADDRESSES) {
     servers.push(server);
   }
 }
+
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  const deadline = setTimeout(() => process.exit(1), 25_000);
+  deadline.unref();
+  await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
+  accounts.close();
+  clearTimeout(deadline);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
