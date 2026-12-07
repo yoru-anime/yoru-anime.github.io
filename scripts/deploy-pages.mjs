@@ -37,5 +37,6 @@ run('git', ['add', '--all'], directory);
 run('git', ['commit', '-m', `Deploy YORU from ${sourceCommit.slice(0, 7)}`], directory);
 console.log(run('git', ['push', '--set-upstream', 'origin', 'gh-pages'], directory));
 run('gh', ['api', `repos/${repository}/pages`, '--method', 'PUT', '--input', '-'], ROOT, JSON.stringify({ build_type: 'legacy', source: { branch: 'gh-pages', path: '/' } }));
+run('gh', ['api', `repos/${repository}/pages/builds`, '--method', 'POST']);
 const settings = JSON.parse(run('gh', ['api', `repos/${repository}/pages`]));
 console.log(JSON.stringify({ site: settings.html_url, sourceCommit, deploymentCommit: run('git', ['rev-parse', 'HEAD'], directory), branch: settings.source.branch, backend: build.backendOrigin }, null, 2));
