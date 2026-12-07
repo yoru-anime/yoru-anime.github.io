@@ -8,24 +8,36 @@ import { readFile, writeFile, mkdir, mkdtemp, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { ROOT } from '../lib/source.mjs';
-import { httpsOrigin } from '../lib/deployment.mjs';
+import { httpsOrigin, readDeployment } from '../lib/deployment.mjs';
 import { buildPages } from '../lib/pages.mjs';
 
 const live = Boolean(process.env.SITE_URL);
+const staged = live && process.env.YORU_TEST_STAGE_PAGES === '1';
 const hosted = !live && process.env.YORU_TEST_HOSTED === '1';
-const reportName = live ? 'pages-live' : hosted ? 'pages-hosted' : 'pages-local';
+const reportName = staged ? 'pages-staged' : live ? 'pages-live' : hosted ? 'pages-hosted' : 'pages-local';
 const site = process.env.SITE_URL || 'https://localhost:4374';
-const backend = live ? httpsOrigin((await (await fetch(`${site}/build.json`, { cache: 'no-store', signal: AbortSignal.timeout(15000) })).json()).backendOrigin) : 'https://127.0.0.1:4474';
+const backend = staged ? httpsOrigin((await readDeployment()).backendOrigin) : live ? httpsOrigin((await (await fetch(`${site}/build.json`, { cache: 'no-store', signal: AbortSignal.timeout(15000) })).json()).backendOrigin) : 'https://127.0.0.1:4474';
 const temporaryRoot = path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode');
 const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-check-'));
-const report = { site, backend, live, hosted, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
+const report = { site, backend, live, staged, hosted, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
 const username = `pages_${randomBytes(6).toString('hex')}`;
 const password = randomBytes(24).toString('base64url');
 let serverProcess, staticServer, backendProxy, browser, userId;
 const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
+async function newContext(options) {
+  const context = await browser.newContext(options);
+  if (staged) await context.route(`${site}/**`, async route => {
+    const pathname = decodeURIComponent(new URL(route.request().url()).pathname);
+    const file = path.resolve(directory, 'staged-site', `.${pathname === '/' ? '/index.html' : pathname}`);
+    if (!file.startsWith(`${path.join(directory, 'staged-site')}${path.sep}`)) return route.abort();
+    await route.fulfill({ path: file });
+  });
+  return context;
+}
 try {
+  if (staged) await buildPages({ outputDirectory: path.join(directory, 'staged-site'), deployment: { siteOrigin: site, backendOrigin: backend } });
   if (!live) {
     const artifact = path.join(directory, 'site');
     await buildPages({ outputDirectory: artifact, deployment: { siteOrigin: site, backendOrigin: backend } });
@@ -60,7 +72,7 @@ try {
     await new Promise(resolve => staticServer.listen(4374, '127.0.0.1', resolve));
   }
   browser = await chromium.launch({ executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required', '--test-third-party-cookie-phaseout'] });
-  const first = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
+  const first = await newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
   const page = await first.newPage();
   page.on('pageerror', error => report.browserErrors.push(error.message));
   page.on('request', request => {
@@ -101,7 +113,7 @@ try {
   await page.goto(`${site}/#/`);
   await page.locator('.hero [data-action="favorite"]').click();
   await page.waitForFunction(() => state.account.status === 'saved' && state.library.favorites.length === 1);
-  const second = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const second = await newContext({ viewport: { width: 390, height: 844 } });
   const other = await second.newPage();
   other.on('pageerror', error => report.browserErrors.push(error.message));
   await other.goto(`${site}/#/account`);
