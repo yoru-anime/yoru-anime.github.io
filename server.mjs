@@ -13,14 +13,19 @@ import { createAccounts, AccountError } from './lib/accounts.mjs';
 import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
 import { tunnelState, isTunnelRequest } from './lib/public-access.mjs';
 import { createPage } from './lib/page.mjs';
+import { createApplication } from './lib/application.mjs';
+import { readDeployment } from './lib/deployment.mjs';
+import { appendVary, createFrontendAccess } from './lib/frontend-access.mjs';
 
 const tls = await getTLS();
-const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'));
+const deployment = await readDeployment();
+const frontendAccess = createFrontendAccess(deployment.siteOrigin);
+const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin });
 const media = createMediaRelay(randomBytes(32));
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
 const page = await createPage(PUBLIC);
-const application = Buffer.from((await Promise.all(['upgrade.js', 'app.js', 'account.js', 'extras.js', 'player.js', 'experience.js'].map(file => readFile(path.join(PUBLIC, file), 'utf8')))).join('\n;\n'));
+const application = await createApplication(PUBLIC);
 const applicationGzip = gzipSync(application, { level: 9 });
 const applicationETag = createHash('sha256').update(application).digest('hex').slice(0, 24);
 const compressedAssets = new Map();
@@ -35,7 +40,8 @@ function acceptsGzip(req) {
 function json(res, status, data, req) {
   const body = JSON.stringify(data);
   const compress = req && body.length > 1024 && acceptsGzip(req);
-  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...(req ? { Vary: 'Accept-Encoding' } : {}), ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
+  if (req) appendVary(res, 'Accept-Encoding');
+  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
   res.end(compress ? gzipSync(body) : body);
 }
 
@@ -65,7 +71,7 @@ async function handleRequest(req, res) {
     }
     const url = new URL(req.url, `https://${req.headers.host}`);
 
-    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
+    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method) && !req.socket.encrypted) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true });
     if (!req.socket.encrypted) {
       if (!['GET', 'HEAD'].includes(req.method)) return json(res, 426, { error: 'Для входа и регистрации открой сайт через HTTPS.' });
       if (req.socket.remoteAddress === '127.0.0.1' && ['127.0.0.1', 'localhost'].includes(host.hostname)) {
@@ -82,6 +88,10 @@ async function handleRequest(req, res) {
       res.writeHead(308, { Location: `https://${host.hostname}:${HTTPS_PORT}${url.pathname}${url.search}`, 'Cache-Control': 'no-store' });
       return res.end();
     }
+    const access = frontendAccess.check(req, res, url.pathname);
+    if (access?.status === 204) { res.writeHead(204); return res.end(); }
+    if (access) return json(res, access.status, { error: access.error }, req);
+    if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
     if (await accounts.handle(req, res, url.pathname, json)) return;
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' });
 

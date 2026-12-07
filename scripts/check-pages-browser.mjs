@@ -1,0 +1,161 @@
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:https';
+import { readFile, writeFile, mkdir, mkdtemp, stat } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { ROOT } from '../lib/source.mjs';
+import { readDeployment } from '../lib/deployment.mjs';
+import { buildPages } from '../lib/pages.mjs';
+
+const live = Boolean(process.env.SITE_URL);
+const config = await readDeployment();
+const site = process.env.SITE_URL || 'https://localhost:4374';
+const backend = live ? config.backendOrigin : 'https://127.0.0.1:4474';
+const temporaryRoot = path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode');
+const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-check-'));
+const report = { site, backend, live, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
+const username = `pages_${randomBytes(6).toString('hex')}`;
+const password = randomBytes(24).toString('base64url');
+let serverProcess, staticServer, browser, userId;
+const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
+const output = path.join(ROOT, 'verification');
+await mkdir(output, { recursive: true });
+try {
+  if (!live) {
+    const artifact = path.join(directory, 'site');
+    await buildPages({ outputDirectory: artifact, deployment: { siteOrigin: site, backendOrigin: backend } });
+    serverProcess = spawn(process.execPath, ['server.mjs'], { cwd: ROOT, env: { ...process.env, HOST: '127.0.0.1', PORT: '4473', HTTPS_PORT: '4474', YORU_DATA_DIR: directory, YORU_FRONTEND_ORIGIN: site }, stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Isolated backend startup timed out')), 15000);
+      serverProcess.on('error', error => { clearTimeout(timer); reject(error); });
+      serverProcess.on('exit', code => { clearTimeout(timer); reject(new Error(`Isolated backend exited: ${code}`)); });
+      serverProcess.stdout.on('data', bytes => { if (String(bytes).includes(backend)) { clearTimeout(timer); resolve(); } });
+    });
+    const tls = { key: await readFile(path.join(ROOT, 'private', 'localhost-key.pem')), cert: await readFile(path.join(ROOT, 'private', 'localhost-cert.pem')) };
+    staticServer = createServer(tls, async (req, res) => {
+      const url = new URL(req.url, site);
+      const file = path.resolve(artifact, `.${url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)}`);
+      if (!file.startsWith(`${artifact}${path.sep}`) || !(await stat(file).catch(() => null))?.isFile()) { res.writeHead(404); return res.end(); }
+      const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.woff2': 'font/woff2' };
+      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
+      res.end(await readFile(file));
+    });
+    await new Promise(resolve => staticServer.listen(4374, '127.0.0.1', resolve));
+  }
+  browser = await chromium.launch({ executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required', '--test-third-party-cookie-phaseout'] });
+  const first = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
+  const page = await first.newPage();
+  page.on('pageerror', error => report.browserErrors.push(error.message));
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin === site && /^\/(?:data|account|media)\//.test(url.pathname)) report.misplacedRequests.push(url.pathname);
+  });
+  await page.goto(site, { waitUntil: 'domcontentloaded' });
+  await page.locator('#hero-title').waitFor();
+  await page.waitForFunction(() => document.documentElement.dataset.appReady === 'true' && !state.account.initializing);
+  assert.equal(await page.evaluate(() => BACKEND_ORIGIN), backend);
+  assert.ok(await page.locator('script[src*="application.js?v="]').count());
+  assert.match(await page.locator('body').evaluate(body => getComputedStyle(body).fontFamily), /Onest/);
+  await page.screenshot({ path: path.join(output, live ? 'pages-live-desktop.png' : 'pages-local-desktop.png'), fullPage: true });
+  check('The actual static build serves the YORU home, Onest fonts and application on the Pages origin');
+  await page.locator('#global-search').fill('5 невест');
+  await page.locator('#search-form').evaluate(form => form.requestSubmit());
+  await page.locator('#catalog-results .anime-card').first().waitFor({ timeout: 45000 });
+  const aliases = await page.locator('#catalog-results .poster-button').evaluateAll(elements => elements.map(element => element.dataset.alias));
+  assert.ok(aliases.includes('gotoubun-no-hanayome') && aliases.includes('go-toubun-no-hanayome-2'));
+  check('Cross-origin catalog search returns both real Five Brides seasons');
+  await page.locator('#profile-button').click();
+  await page.locator('[data-action="auth-mode"][data-mode="register"]').click();
+  await page.locator('#auth-username').fill(username);
+  await page.locator('#auth-password').fill(password);
+  await page.locator('#auth-form input[name="confirm"]').fill(password);
+  await page.locator('#auth-form button[type="submit"]').click();
+  await page.locator('.account-banner').waitFor({ timeout: 45000 });
+  userId = await page.evaluate(() => state.account.user.id);
+  const cookie = (await first.cookies()).find(item => item.name === '__Host-yoru_pages_session');
+  assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'None' && cookie.partitionKey);
+  assert.equal(await page.evaluate(() => /yoru.*session/.test(document.cookie)), false);
+  report.session = { secure: cookie.secure, httpOnly: cookie.httpOnly, sameSite: cookie.sameSite, partitioned: Boolean(cookie.partitionKey) };
+  check('Registration uses an HttpOnly partitioned session with third-party-cookie restrictions enabled');
+  await page.reload();
+  await page.locator('.account-banner').waitFor();
+  assert.equal(await page.locator('.account-banner h2').textContent(), username);
+  check('The cross-site account session survives a full page reload');
+  await page.goto(`${site}/#/`);
+  await page.locator('.hero [data-action="favorite"]').click();
+  await page.waitForFunction(() => state.account.status === 'saved' && state.library.favorites.length === 1);
+  const second = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const other = await second.newPage();
+  other.on('pageerror', error => report.browserErrors.push(error.message));
+  await other.goto(`${site}/#/account`);
+  await other.locator('#profile-button').click();
+  await other.locator('#auth-username').fill(username);
+  await other.locator('#auth-password').fill(password);
+  await other.locator('#auth-form button[type="submit"]').click();
+  await other.locator('.account-banner').waitFor();
+  assert.equal(await other.evaluate(() => state.library.favorites.length), 1);
+  check('A second browser context logs in and receives the saved collection');
+  const csrfRejected = await page.evaluate(async () => (await backendFetch('/account/library', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Yoru-Request': '1' }, body: JSON.stringify({ revision: state.account.revision, library: { favorites: [], history: {} } }) })).status);
+  assert.equal(csrfRejected, 403);
+  check('Cross-origin collection changes still require the account CSRF token');
+  await page.goto(`${site}/#/watch/sousou-no-frieren?episode=1`);
+  await page.locator('#anime-video').waitFor();
+  await page.waitForFunction(() => state.player?.video.readyState >= 3 && state.player.video.currentTime > 2, null, { timeout: 90000 });
+  const playback = await page.evaluate(() => ({ width: state.player.video.videoWidth, height: state.player.video.videoHeight, audio: state.player.video.webkitAudioDecodedByteCount, frames: state.player.video.webkitDecodedFrameCount, controls: state.player.video.controls }));
+  assert.ok(playback.width >= 1280 && playback.audio > 0 && playback.frames > 0 && !playback.controls);
+  report.playback = playback;
+  check('The Pages player decodes real AniLibria 720p video and audio through the backend');
+  await page.evaluate(() => { state.player.video.currentTime = 37; });
+  await page.waitForFunction(() => state.player.video.currentTime > 38, null, { timeout: 30000 });
+  await page.evaluate(() => state.player.video.pause());
+  await page.waitForFunction(() => state.account.status === 'saved');
+  await page.locator('#quality-select').selectOption('480');
+  await page.waitForFunction(() => state.player.video.readyState >= 3 && !state.player.loading, null, { timeout: 60000 });
+  assert.ok(await page.evaluate(() => state.player.video.paused && state.player.video.currentTime >= 37));
+  await other.reload();
+  await other.locator('.account-banner').waitFor();
+  assert.ok(await other.evaluate(() => state.library.history['sousou-no-frieren'].position >= 37));
+  check('Quality changes preserve paused position and viewing history syncs to another device');
+  await page.goto(`${site}/#/`);
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: width < 500 ? 844 : 1000 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `Layout overflows at ${width}`);
+    if (width === 390) await page.screenshot({ path: path.join(output, live ? 'pages-live-mobile.png' : 'pages-local-mobile.png'), fullPage: true });
+  }
+  check('The hosted interface fits 320, 390, 768 and 1440px');
+  const denied = await fetch(`${backend}/data/home`, { headers: { Origin: 'https://evil.example', 'tunnl-skip-browser-warning': '1' }, signal: AbortSignal.timeout(20000) });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('access-control-allow-origin'), null);
+  check('The live backend refuses requests from an unrelated website');
+  await page.goto(`${site}/#/account`);
+  await page.locator('.account-banner').waitFor();
+  await page.locator('[data-action="logout"]').click();
+  await page.locator('.guest-account').waitFor();
+  await page.reload();
+  await page.locator('.guest-account').waitFor();
+  assert.equal((await first.cookies()).some(cookie => cookie.name === '__Host-yoru_pages_session'), false);
+  check('Logout removes the partitioned session and stays logged out after reload');
+  assert.deepEqual(report.misplacedRequests, []);
+  assert.deepEqual(report.browserErrors, []);
+  check('Backend requests use the configured server and there are no browser JavaScript errors');
+  report.success = true;
+} catch (error) {
+  report.success = false;
+  report.error = error.stack;
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  if (live && userId) {
+    const db = new DatabaseSync(path.join(ROOT, 'private', 'accounts.sqlite'));
+    try { db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;'); db.prepare('DELETE FROM users WHERE id=? AND username=?').run(userId, username); }
+    finally { db.close(); }
+  }
+  serverProcess?.kill();
+  if (staticServer) { staticServer.closeAllConnections(); await new Promise(resolve => staticServer.close(resolve)); }
+  report.finishedAt = new Date().toISOString();
+  await writeFile(path.join(output, live ? 'pages-live-browser-report.json' : 'pages-local-browser-report.json'), JSON.stringify(report, null, 2));
+}

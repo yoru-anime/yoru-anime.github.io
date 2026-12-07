@@ -10,3 +10,4 @@ public-url.txt
 .env
 .env.*
 !.env.example
+dist/

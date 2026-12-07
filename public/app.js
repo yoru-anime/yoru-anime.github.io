@@ -137,7 +137,7 @@ function toggleFavorite(alias) {
 async function request(url, { timeout = 20_000, attempts = 2 } = {}) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+      const response = await backendFetch(url, { signal: AbortSignal.timeout(timeout) });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data) {
         const error = new Error(data?.error || 'Сервер не передал данные. Попробуй открыть страницу ещё раз.');
@@ -507,7 +507,8 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   player.networkRecoveries = 0;
   player.mediaRecoveries = 0;
   showPlayerStatus(playerLoading());
-  const url = player.episode.sources[quality];
+  const source = player.episode.sources[quality];
+  const url = source ? backendURL(source) : null;
   if (!url) { showPlayerError('Для этой серии пока нет доступного видео. Попробуй другую серию или открой страницу AniLibria.'); return; }
   player.video.pause();
   watchPlayerLoad(player);
@@ -538,7 +539,7 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   catch (error) { if (isCurrent()) showPlayerError(error.message); return; }
   if (!isCurrent()) return;
   if (window.Hls?.isSupported()) {
-    const hls = new window.Hls({ startPosition: resume > 2 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true });
+    const hls = new window.Hls({ startPosition: resume > 2 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true, xhrSetup: setupMediaRequest });
     player.hls = hls;
     hls.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
     hls.on(window.Hls.Events.ERROR, (_, data) => {

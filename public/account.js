@@ -42,8 +42,8 @@ function libraryChanged() {
 }
 
 async function accountRequest(route, data, method = 'POST', options = {}) {
-  const response = await fetch(`/account/${route}`, {
-    method, credentials: 'same-origin', signal: AbortSignal.timeout(20_000),
+  const response = await backendFetch(`/account/${route}`, {
+    method, signal: AbortSignal.timeout(20_000),
     headers: { 'Content-Type': 'application/json', 'X-Yoru-Request': '1', 'X-CSRF-Token': state.account.csrf },
     ...(data ? { body: JSON.stringify(data) } : {}), ...options,
   });
