@@ -1,7 +1,7 @@
 {
   "siteOrigin": "https://yoru-anime.github.io",
-  "backendOrigin": "https://quiet-wave-de892c33.tunnl.gg",
+  "backendOrigin": "https://yoru-api.vercel.app",
   "application": "709d3ae8e861b54c",
-  "sourceCommit": "f564ae60ab68e58c78f2f26edf78866638918a9e",
-  "builtAt": "2026-12-07T18:51:37.414Z"
+  "sourceCommit": "852171809b080233ff5d651144c3144911952559",
+  "builtAt": "2026-12-07T20:29:30.961Z"
 }
