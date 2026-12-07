@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="ru">
   <head>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-5a3R1I9iAMA7LU4+ZgzsWEWby008jR4vPuYfQ+u1iRg='; style-src 'self' 'sha256-bpXt6MIpIbcqDtqC8JURvBkdZMYPCh0pR8QpSgfoOBw='; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' https://yoru-api.vercel.app blob:; connect-src 'self' https://yoru-api.vercel.app; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-5a3R1I9iAMA7LU4+ZgzsWEWby008jR4vPuYfQ+u1iRg='; style-src 'self' 'sha256-mLz+CLFPEZ3TiKtujcAADz1kipoiBJpOTLs0S1h1JwI='; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' https://yoru-api.vercel.app blob:; connect-src 'self' https://yoru-api.vercel.app; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#111116">
-    <meta name="description" content="YORU — твоё время для аниме. Любимые истории в озвучке AniLibria, удобный плеер и коллекция, которая всегда рядом.">
+    <meta name="description" content="YORU — твоё время для аниме. AniLibria, Студийная Банда, Dream Cast и AniDUB, удобный плеер и твоя коллекция.">
     <title>YORU — время для аниме</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <script id="deployment-config" type="application/json">{"backendOrigin":"https://yoru-api.vercel.app"}</script>
@@ -62,6 +62,7 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
 }
 @media(max-width:760px) and (orientation:landscape),(max-width:1000px) and (max-height:600px) and (pointer:coarse){.hero{height:440px}.hero-image{height:100%;object-position:75% 35%}.hero-content{padding-top:40px;max-width:470px}.hero::before{background:linear-gradient(90deg,#1b1824f5,#1b1824d0 40%,#1b182410 85%)}.hero-description{max-width:350px}.mobile-nav{height:62px}.mobile-nav a{min-height:48px}.account-dialog[open]{grid-template-columns:1fr}.auth-art{display:none}.player-frame:fullscreen .player-controls{padding-bottom:9px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.voice-label{display:flex;align-items:center;gap:9px;min-width:0;font-size:12px;color:var(--muted)}.voice-label>svg{width:18px;height:18px;flex-shrink:0;color:#cfbadf}.voice-select{max-width:230px;width:100%;text-overflow:ellipsis}.voice-status{font-size:12px;color:var(--muted);line-height:1.65;padding:12px 5px 0;min-height:32px}.voice-status button{color:var(--accent);text-decoration:underline;text-underline-offset:3px}.voice-select option:disabled{color:#897e96}.player-toolbar .quality-label{flex-shrink:0}.player-toolbar .voice-label{flex:1}.voice-select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}@media(max-width:760px){.voice-label>span{display:none}.voice-label{gap:8px}.voice-select{max-width:100%;font-size:13px;padding:9px 8px;min-height:44px}.voice-status{font-size:11px;line-height:1.7;padding-top:10px}.voice-status button{min-height:32px}.player-toolbar .quality-label{margin-left:0}}@media(max-width:380px){.voice-label>svg{display:none}}
 </style>
   </head>
   <body>
@@ -85,7 +86,7 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
         <a href="#/account" data-nav="account"><span data-icon="user"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></span><span id="account-nav-label">Мой аккаунт</span></a>
       </nav>
       <div class="sidebar-bottom">
-        <div class="voice-note"><span class="voice-icon" data-icon="headphones"></span><span>В любимой озвучке<strong>AniLibria</strong></span><span class="online-dot" aria-label="Озвучка AniLibria"></span></div>
+        <div class="voice-note"><span class="voice-icon" data-icon="headphones"></span><span>В любимой озвучке<strong>Выбирай в плеере</strong></span><span class="online-dot" aria-label="Выбор студии озвучки"></span></div>
         <button class="about-button" type="button" data-action="about" disabled data-startup-control><span data-icon="info"></span>О проекте<span data-icon="arrow-up-right"></span></button>
         <span class="sidebar-footnote">Сделай вечер чуть уютнее <span aria-hidden="true">✦</span></span>
       </div>
@@ -132,8 +133,8 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
       <button class="icon-button dialog-close" type="button" data-action="close-about" aria-label="Закрыть"><span data-icon="x"></span></button>
       <span class="eyebrow">ПРИЯТНО ПОЗНАКОМИТЬСЯ</span>
       <h2 id="about-title">Твой маленький<br>мир аниме<span class="accent">.</span></h2>
-       <p>YORU — независимый кинотеатр для историй, которые тебе нравятся. Открывай аниме в озвучке AniLibria / AniLiberty и смотри в своём ритме.</p>
-      <div class="about-feature"><span data-icon="headphones"></span><div><strong>Знакомые голоса</strong><p>Серии воспроизводятся с видеосерверов команды озвучки. Для просмотра нужен интернет и доступный источник.</p></div></div>
+       <p>YORU — независимый кинотеатр для историй, которые тебе нравятся. Выбирай AniLibria, Студийную Банду, Dream Cast или AniDUB и смотри в своём ритме.</p>
+      <div class="about-feature"><span data-icon="headphones"></span><div><strong>Знакомые голоса</strong><p>Доступные озвучки указаны в плеере для каждой серии. Для просмотра нужен интернет и доступный источник.</p></div></div>
       <div class="about-feature"><span data-icon="bookmark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4Z"/></svg></span><div><strong>Всё любимое — под рукой</strong><p>Войди в аккаунт, чтобы сохранить коллекцию и продолжить просмотр на другом устройстве. В гостевом режиме история остаётся в этом браузере.</p></div></div>
       <div class="about-feature"><span data-icon="moon"></span><div><strong>В твоём ритме</strong><p>Выбирай качество, продолжай с того же места и переходи к следующей серии одним нажатием.</p></div></div>
       <a class="button primary" href="https://www.aniliberty.top/" target="_blank" rel="noopener noreferrer">Поддержать команду AniLibria <span data-icon="arrow-up-right"></span></a>
@@ -165,6 +166,6 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
   }, true);
 })();
 </script>
-    <script src="/application.js?v=709d3ae8e861b54c" async></script>
+    <script src="/application.js?v=b8ab0b55a5149dca" async></script>
   </body>
 </html>

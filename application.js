@@ -468,7 +468,7 @@ async function renderWatch(alias, params, requestId) {
   setNav('');
   if (state.player?.release.alias === alias) {
     const episode = Number(params.get('episode')) || savedEpisode(state.player.release);
-    if (episode !== state.player.episode.number) selectEpisode(episode);
+    if (episode !== state.player.episode?.number) selectEpisode(episode);
     return;
   }
   teardownPlayer();
@@ -485,18 +485,21 @@ async function renderWatch(alias, params, requestId) {
     video.volume = Number.isFinite(Number(state.settings.volume)) ? Math.max(0, Math.min(1, Number(state.settings.volume))) : 0.8;
     video.muted = Boolean(state.settings.muted);
     video.playbackRate = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(Number(state.settings.speed)) ? Number(state.settings.speed) : 1;
-    state.player = { release, video, episode: null, hls: null, generation: 0, lastSaved: 0, mediaRecoveries: 0, networkRecoveries: 0, waitingTimer: null, loadTimer: null, loading: true, metadataListener: null };
+    state.player = { release, video, provider: 'anilibria', sourceUrl: release.sourceUrl, voices: null, voiceChanged: false, selection: 0, episode: null, hls: null, generation: 0, lastSaved: 0, mediaRecoveries: 0, networkRecoveries: 0, waitingTimer: null, loadTimer: null, loading: true, metadataListener: null };
     bindPlayerEvents(video);
     bindCustomControls(state.player);
     decoratePlayer();
-    selectEpisode(Number(params.get('episode')) || savedEpisode(release));
+    const savedVoice = state.library.history[alias]?.release.provider || state.settings.voice;
+    const preferred = Object.hasOwn(VOICE_LABELS, savedVoice) ? savedVoice : 'anilibria';
+    selectEpisode(Number(params.get('episode')) || savedEpisode(release), { provider: preferred, defer: preferred !== 'anilibria' });
+    loadPlayerVoices(state.player, preferred);
   } catch (error) {
     if (requestId === state.routeId) main.innerHTML = emptyState('Серия немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз');
   }
 }
 
 function playerLoading() {
-  return '<span class="spinner"></span><p>Загружаем серию с AniLibria…</p>';
+  return `<span class="spinner"></span><p>Загружаем серию · ${escapeHTML(VOICE_LABELS[state.player?.provider] || 'AniLibria')}…</p>`;
 }
 
 function showPlayerStatus(html) {
@@ -527,37 +530,76 @@ function showPlayerError(message, { stop = true } = {}) {
     player.hls?.stopLoad();
     player.video.pause();
   }
-  showPlayerStatus(`${icon('film')}<p>${escapeHTML(message)}</p><button class="button primary" type="button" data-action="retry-video">${icon('refresh')}Повторить</button><a class="section-link" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Открыть на AniLibria${icon('arrow-up-right')}</a>`);
+  showPlayerStatus(`${icon('film')}<p>${escapeHTML(message)}</p><button class="button primary" type="button" data-action="retry-video">${icon('refresh')}Повторить</button><a class="section-link" href="${escapeHTML(player.sourceUrl || release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Открыть источник${icon('arrow-up-right')}</a>`);
 }
 
-function selectEpisode(number) {
+async function selectEpisode(number, options = {}) {
   const player = state.player;
   if (!player) return;
   saveProgress(true);
-  const episode = player.release.episodes.find(item => item.number === number) || player.release.episodes[0];
-  player.episode = episode;
-  player.lastSaved = 0;
-  const qualities = Object.keys(episode.sources).sort((a, b) => Number(b) - Number(a));
-  const quality = episode.sources[state.settings.quality] ? state.settings.quality : qualities[0];
-  $('#quality-select').innerHTML = qualities.map(value => `<option value="${value}"${value === quality ? ' selected' : ''}>${value}p${value === '1080' ? ' · Full HD' : ''}</option>`).join('');
-  $('#episode-subtitle').textContent = `Серия ${episode.number} · ${episode.name}`;
-  $('#player-episode-label').textContent = `Серия ${episode.number}`;
-  document.title = `${player.release.name} · Серия ${episode.number} — YORU`;
-  const index = player.release.episodes.indexOf(episode);
-  $('#previous-episode').disabled = index <= 0;
-  $('#next-episode').disabled = index >= player.release.episodes.length - 1;
-  $('[data-action="player-next"]').disabled = index >= player.release.episodes.length - 1;
+  const base = player.release.episodes.find(item => item.number === number) || player.release.episodes[0];
+  if (!base) return;
+  const selection = ++player.selection;
+  const provider = options.provider || player.provider;
+  const saved = state.library.history[player.release.alias];
+  const resume = options.resume ?? (saved?.episode === base.number && !saved.completed ? saved.position : 0);
+  const playing = options.playing ?? true;
+  if (!player.loading) player.previousPlayback = { episode: player.episode, provider: player.provider, sourceUrl: player.sourceUrl, quality: $('#quality-select').value, resume: player.video.currentTime, playing: !player.video.paused };
+  const previous = player.previousPlayback;
+  player.playback = { resume, playing };
+  player.awaitingVoice = Boolean(options.defer);
+  player.provider = provider;
+  player.episode = { ...base, sources: provider === 'anilibria' ? base.sources : {}, opening: provider === 'anilibria' ? base.opening : null, ending: provider === 'anilibria' ? base.ending : null };
+  player.loading = true;
+  player.generation++;
+  player.hls?.destroy(); player.hls = null;
+  if (player.metadataListener) player.video.removeEventListener('loadedmetadata', player.metadataListener);
+  if (player.nativeStartListener) player.video.removeEventListener('loadedmetadata', player.nativeStartListener);
+  player.video.pause();
+  player.video.removeAttribute('src'); player.video.load();
+  clearTimeout(player.waitingTimer); clearTimeout(player.loadTimer); player.loadTimer = null;
+  $('#quality-select').disabled = true;
+  paintVoices(player);
+  $('#episode-subtitle').textContent = `Серия ${base.number} · ${base.name}`;
+  $('#player-episode-label').textContent = `Серия ${base.number}`;
+  document.title = `${player.release.name} · Серия ${base.number} — YORU`;
   $$('.playlist-episode').forEach(button => {
-    const active = Number(button.dataset.episode) === episode.number;
+    const active = Number(button.dataset.episode) === base.number;
     button.classList.toggle('active', active);
     button.setAttribute('aria-current', active ? 'true' : 'false');
     $('.playlist-index', button).innerHTML = active ? icon('play') : button.dataset.episode;
   });
   $('.skip-opening').hidden = true;
+  showPlayerStatus(playerLoading());
+  if (options.defer) return;
+  if (provider !== 'anilibria') {
+    try {
+      const resolved = await request(`/data/voices/${encodeURIComponent(player.release.alias)}/${provider}/${base.number}`, { timeout: 45_000, attempts: 1 });
+      if (state.player !== player || selection !== player.selection) return;
+      player.episode.sources = resolved.sources;
+      player.sourceUrl = resolved.sourceUrl;
+    } catch (error) {
+      if (state.player !== player || selection !== player.selection) return;
+      if (previous?.episode && previous.provider !== provider) {
+        player.provider = previous.provider; player.episode = previous.episode; player.sourceUrl = previous.sourceUrl;
+        paintVoices(player);
+        $('#quality-select').disabled = false;
+        attachSource(previous.quality, { resume: previous.resume, playing: previous.playing });
+        toast(error.message);
+      } else showPlayerError(error.message);
+      return false;
+    }
+  } else player.sourceUrl = player.release.sourceUrl;
+  const episode = player.episode;
+  player.lastSaved = 0;
+  const qualities = Object.keys(episode.sources).sort((a, b) => Number(b) - Number(a));
+  const quality = episode.sources[state.settings.quality] ? state.settings.quality : qualities[0];
+  $('#quality-select').innerHTML = qualities.map(value => `<option value="${value}"${value === quality ? ' selected' : ''}>${value}p${value === '1080' ? ' · Full HD' : ''}</option>`).join('');
+  $('#quality-select').disabled = false;
+  paintVoices(player);
   player.video.poster = episode.preview || player.release.poster;
-  const saved = state.library.history[player.release.alias];
-  const resume = saved?.episode === episode.number && !saved.completed ? saved.position : 0;
-  attachSource(quality, { resume, playing: true });
+  attachSource(quality, { resume, playing });
+  return true;
 }
 
 let hlsDownload = null;
@@ -591,11 +633,13 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   const player = state.player;
   if (!player?.episode) return;
   player.loading = true;
+  player.playback = { resume, playing };
   player.generation += 1;
   const generation = player.generation;
   player.hls?.destroy();
   player.hls = null;
   if (player.metadataListener) player.video.removeEventListener('loadedmetadata', player.metadataListener);
+  if (player.nativeStartListener) player.video.removeEventListener('loadedmetadata', player.nativeStartListener);
   clearTimeout(player.waitingTimer);
   clearTimeout(player.loadTimer);
   player.loadTimer = null;
@@ -604,13 +648,12 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   showPlayerStatus(playerLoading());
   const source = player.episode.sources[quality];
   const url = source ? backendURL(source) : null;
-  if (!url) { showPlayerError('Для этой серии пока нет доступного видео. Попробуй другую серию или открой страницу AniLibria.'); return; }
+  if (!url) { showPlayerError('Для этой серии пока нет доступного видео. Попробуй другую серию или выбери другую озвучку.'); return; }
   player.video.pause();
   watchPlayerLoad(player);
   const isCurrent = () => state.player === player && player.generation === generation;
   const startPlayback = async () => {
     if (!isCurrent()) return;
-    player.loading = false;
     if (playing) {
       try { await player.video.play(); }
       catch (error) {
@@ -620,12 +663,16 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
         if (error.name === 'NotAllowedError') showPlayerStatus(`<button class="icon-button" type="button" data-action="play-video" aria-label="Начать просмотр">${icon('play')}</button><p>Всё готово. Нажми, чтобы начать просмотр.</p>`);
         else if (error.name !== 'AbortError') showPlayerError('Не удалось запустить видео. Попробуй повторить загрузку или выбрать другое качество.');
       }
-    } else hidePlayerStatus();
+    } else if (player.video.readyState >= 3) {
+      player.loading = false;
+      player.previousPlayback = null;
+      hidePlayerStatus();
+    }
   };
   player.metadataListener = () => {
     if (!isCurrent()) return;
     player.video.playbackRate = Number(state.settings.speed) || 1;
-    if (resume > 2 && Number.isFinite(player.video.duration)) player.video.currentTime = Math.min(resume, Math.max(0, player.video.duration - 3));
+    if (resume > 0 && Number.isFinite(player.video.duration)) player.video.currentTime = Math.min(resume, Math.max(0, player.video.duration - 3));
     player.video.removeEventListener('loadedmetadata', player.metadataListener);
     player.metadataListener = null;
   };
@@ -634,8 +681,18 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   catch (error) { if (isCurrent()) showPlayerError(error.message); return; }
   if (!isCurrent()) return;
   if (window.Hls?.isSupported()) {
-    const hls = new window.Hls({ startPosition: resume > 2 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true, xhrSetup: setupMediaRequest });
+    const hls = new window.Hls({ startPosition: resume > 0 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true, xhrSetup: setupMediaRequest });
     player.hls = hls;
+    hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
+      if (!isCurrent() || !player.video.paused || !player.video.seeking) return;
+      // Some studios start the first decodable frame slightly after a seek.
+      // The HLS gap controller only advances it while playing, so do this for a paused switch too.
+      const video = player.video;
+      for (let i = 0; i < video.buffered.length; i++) {
+        const start = video.buffered.start(i);
+        if (start > video.currentTime && start - video.currentTime < 0.5) { video.currentTime = start + 0.001; break; }
+      }
+    });
     hls.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
     hls.on(window.Hls.Events.ERROR, (_, data) => {
       if (!isCurrent() || !data.fatal) return;
@@ -643,13 +700,14 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
         hls.startLoad();
       } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && player.mediaRecoveries++ < 2) {
         hls.recoverMediaError();
-      } else showPlayerError('Видеосервер AniLibria не ответил или серия недоступна. Попробуй повторить загрузку.');
+      } else showPlayerError('Видеосервер выбранной озвучки не ответил или серия недоступна. Попробуй повторить загрузку.');
     });
     hls.loadSource(url);
     hls.attachMedia(player.video);
   } else if (player.video.canPlayType('application/vnd.apple.mpegurl')) {
     player.video.src = url;
-    player.video.addEventListener('loadedmetadata', startPlayback, { once: true });
+    player.nativeStartListener = startPlayback;
+    player.video.addEventListener('loadedmetadata', player.nativeStartListener, { once: true });
   } else {
     player.loading = false;
     showPlayerError('Этот браузер не поддерживает потоковое видео. Открой сайт в актуальном Chrome, Edge, Firefox или Safari.');
@@ -657,6 +715,13 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
 }
 
 function bindPlayerEvents(video) {
+  video.addEventListener('canplay', () => {
+    const player = state.player;
+    if (player?.video !== video || player.awaitingVoice) return;
+    player.loading = false;
+    player.previousPlayback = null;
+    if (video.paused) hidePlayerStatus();
+  });
   video.addEventListener('playing', () => {
     if (state.player?.video !== video) return;
     state.player.loading = false;
@@ -697,7 +762,7 @@ function saveProgress(force = false, completed = false) {
   if (!force && Date.now() - player.lastSaved < 5000) return;
   player.lastSaved = Date.now();
   state.library.history[player.release.alias] = {
-    release: summary(player.release),
+    release: summary({ ...player.release, provider: player.provider, voice: VOICE_LABELS[player.provider] }),
     episode: player.episode.number,
     position: player.video.currentTime,
     duration: player.video.duration,
@@ -730,8 +795,9 @@ function teardownPlayer() {
 function moveEpisode(direction) {
   const player = state.player;
   if (!player?.episode) return;
-  const index = player.release.episodes.indexOf(player.episode);
-  const next = player.release.episodes[index + direction];
+  const episodes = voiceEpisodes(player);
+  const index = episodes.findIndex(episode => episode.number === player.episode.number);
+  const next = episodes[index + direction];
   if (!next) { if (direction > 0) toast('Ты досмотрел все доступные серии. Самое время для новой истории.'); return; }
   navigate(`/watch/${player.release.alias}?episode=${next.number}`);
 }
@@ -804,12 +870,14 @@ document.addEventListener('click', async event => {
     case 'episode': if (state.player) navigate(`/watch/${state.player.release.alias}?episode=${button.dataset.episode}`); break;
     case 'previous-episode': moveEpisode(-1); break;
     case 'next-episode': moveEpisode(1); break;
+    case 'retry-voices': if (state.player) loadPlayerVoices(state.player); break;
     case 'retry-video': {
       const player = state.player;
       if (!player) break;
       showPlayerStatus(playerLoading());
       const position = player.video.currentTime;
       const episodeNumber = player.episode.number;
+      if (player.provider !== 'anilibria') { selectEpisode(episodeNumber, { resume: position || state.library.history[player.release.alias]?.position || 0, playing: true }); break; }
       try {
         const fresh = await loadRelease(player.release.alias, true);
         if (state.player !== player) break;
@@ -856,6 +924,10 @@ $('#search-form').addEventListener('submit', event => {
 });
 
 document.addEventListener('change', event => {
+  if (event.target.id === 'voice-select' && state.player) {
+    state.player.voiceChanged = true;
+    switchVoice(event.target.value);
+  }
   if (event.target.closest('#catalog-filters')) {
     const form = $('#catalog-filters');
     const options = Object.fromEntries(new FormData(form));
@@ -867,7 +939,7 @@ document.addEventListener('change', event => {
     saveStorage(SETTINGS, state.settings);
     saveProgress(true);
     const player = state.player;
-    attachSource(event.target.value, { resume: player.video.currentTime, playing: !player.video.paused });
+    attachSource(event.target.value, { resume: player.loading ? player.playback?.resume || 0 : player.video.currentTime, playing: player.loading ? player.playback?.playing ?? true : !player.video.paused });
   }
   if (event.target.id === 'auto-next') {
     state.settings.autoNext = event.target.checked;
@@ -1251,7 +1323,7 @@ window.addEventListener('storage', event => {
 ;
 'use strict';
 
-function episodeAvailable(episode) { return Boolean(Object.keys(episode.sources || {}).length); }
+function episodeAvailable(episode) { return Boolean(Object.keys(episode?.sources || {}).length); }
 
 function addMoodCards() {
   const choices = [
@@ -1313,7 +1385,8 @@ function watchMarkup(release) {
           </div>
         </div>
       </div>
-      <div class="player-toolbar"><span class="player-dub"><span class="online-dot"></span>Озвучка AniLibria</span><span class="player-toolbar-note">Смотри в своём ритме</span><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
+      <div class="player-toolbar"><label class="voice-label">${icon('headphones')}<span>Озвучка</span><select class="quality-select voice-select" id="voice-select" aria-label="Студия озвучки"><option value="anilibria">AniLibria</option></select></label><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
+      <p class="voice-status" id="voice-status" role="status">Ищем озвучки Студийной Банды, Dream Cast и AniDUB…</p>
       <h1 class="player-title">${escapeHTML(release.name)}</h1><p class="episode-subtitle" id="episode-subtitle"></p>
       <div class="watch-actions">
         <button class="button secondary" type="button" data-action="previous-episode" id="previous-episode">${icon('chevron-left')}Предыдущая</button>
@@ -1326,6 +1399,78 @@ function watchMarkup(release) {
     </section>
     <aside class="episode-playlist" aria-label="Список серий"><div class="playlist-head"><div><p class="eyebrow">ПРОДОЛЖАЕМ ИСТОРИЮ</p><h2>Серии</h2></div><span>${release.episodes.length}</span></div><div class="playlist-scroll">${release.episodes.map(episode => `<button class="playlist-episode" type="button" data-action="episode" data-episode="${episode.number}" aria-label="Серия ${episode.number}. ${escapeHTML(episode.name)}"${!episodeAvailable(episode) ? ' disabled' : ''}><span class="playlist-index">${String(episode.number).padStart(2, '0')}</span>${episode.preview ? `<img class="playlist-preview" src="${escapeHTML(episode.preview)}" alt="" loading="lazy">` : ''}<span class="playlist-copy"><strong>${escapeHTML(episode.name)}</strong><small>Серия ${episode.number} · ${Math.ceil(episode.duration / 60)} мин</small></span></button>`).join('')}</div></aside>
   </div>`;
+}
+
+const VOICE_LABELS = { anilibria: 'AniLibria', studioband: 'Студийная Банда', dreamcast: 'Dream Cast', anidub: 'AniDUB' };
+
+function voiceEpisodes(player = state.player) {
+  if (!player) return [];
+  if (player.provider === 'anilibria') return player.release.episodes.filter(episodeAvailable);
+  const numbers = player.voices?.voices.find(voice => voice.provider === player.provider)?.episodes || [];
+  return player.release.episodes.filter(episode => numbers.includes(episode.number));
+}
+
+function paintVoices(player) {
+  if (state.player !== player || !player.episode) return;
+  const select = $('#voice-select');
+  const current = player.episode.number;
+  select.innerHTML = Object.entries(VOICE_LABELS).map(([provider, label]) => {
+    const voice = player.voices?.voices.find(item => item.provider === provider);
+    const available = provider === 'anilibria' ? episodeAvailable(player.release.episodes.find(e => e.number === current)) : voice?.episodes.includes(current);
+    const unavailable = player.voices?.unavailable.find(item => item.provider === provider);
+    const note = available ? '' : unavailable?.reason === 'unreachable' ? ' · источник не отвечает' : voice ? ' · нет этой серии' : player.voices ? ' · не найдена' : ' · ищем…';
+    return `<option value="${provider}"${provider === player.provider ? ' selected' : ''}${!available ? ' disabled' : ''}>${escapeHTML(label + note)}</option>`;
+  }).join('');
+  const available = voiceEpisodes(player);
+  const index = available.findIndex(e => e.number === current);
+  $('#previous-episode').disabled = index <= 0;
+  $('#next-episode').disabled = index < 0 || index >= available.length - 1;
+  $('[data-action="player-next"]').disabled = $('#next-episode').disabled;
+  $$('.playlist-episode').forEach(button => { button.disabled = !available.some(e => e.number === Number(button.dataset.episode)); });
+  player.video.setAttribute('aria-label', `Аниме в озвучке ${VOICE_LABELS[player.provider]}`);
+}
+
+async function loadPlayerVoices(player, preferred = 'anilibria') {
+  const lookup = player.voiceLookup = (player.voiceLookup || 0) + 1;
+  const output = $('#voice-status');
+  try {
+    const result = await request(`/data/voices/${encodeURIComponent(player.release.alias)}`, { timeout: 55_000, attempts: 1 });
+    if (state.player !== player || player.voiceLookup !== lookup) return;
+    player.voices = result;
+    paintVoices(player);
+    const found = result.voices.length - 1;
+    output.textContent = found ? `Доступно студий: ${result.voices.length}. Выбирай озвучку в своём ритме.` : 'Для этого аниме пока найдена озвучка AniLibria.';
+    if (result.unavailable.some(item => item.reason === 'unreachable')) {
+      output.textContent += ' Часть источников не ответила.';
+      const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.action = 'retry-voices'; retry.textContent = 'Проверить ещё раз'; output.append(' ', retry);
+    }
+    const voice = result.voices.find(item => item.provider === preferred && item.episodes.includes(player.episode.number));
+    if (preferred !== 'anilibria' && voice && player.awaitingVoice && !player.voiceChanged) await selectEpisode(player.episode.number, { provider: preferred, ...player.playback });
+    else if (preferred !== 'anilibria' && !voice && !player.voiceChanged) {
+      toast(`${VOICE_LABELS[preferred] || 'Сохранённая озвучка'} сейчас недоступна для этой серии. Выбрана AniLibria.`);
+      if (state.player === player && player.awaitingVoice) selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+    }
+  } catch {
+    if (state.player !== player || player.voiceLookup !== lookup) return;
+    output.innerHTML = 'Не удалось проверить другие озвучки. <button type="button" data-action="retry-voices">Повторить поиск</button>';
+    if (preferred !== 'anilibria' && player.awaitingVoice && !player.voiceChanged) {
+      toast('Сохранённую озвучку сейчас не удалось загрузить. Выбрана AniLibria.');
+      selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+    }
+  }
+}
+
+async function switchVoice(provider) {
+  const player = state.player;
+  if (!player?.episode || provider === player.provider && !player.awaitingVoice) return;
+  if (provider === 'anilibria' ? !episodeAvailable(player.release.episodes.find(e => e.number === player.episode.number)) : !player.voices?.voices.some(voice => voice.provider === provider && voice.episodes.includes(player.episode.number))) return;
+  const resume = player.loading ? player.playback?.resume || 0 : player.video.currentTime;
+  const playing = player.loading ? player.playback?.playing ?? true : !player.video.paused;
+  const selected = await selectEpisode(player.episode.number, { provider, resume, playing });
+  if (selected && state.player === player && player.provider === provider) {
+    state.settings.voice = provider;
+    saveStorage(SETTINGS, state.settings);
+  }
 }
 
 function playerTime(seconds) {
