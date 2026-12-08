@@ -12,5 +12,5 @@ body{background:radial-gradient(ellipse at 10% 2%,#2865421c,transparent 37%),rad
 .evening-symbol{border-color:#e5c87942;background:#e5c8790c;color:var(--holiday-gold)}
 .site-footer{border-image:linear-gradient(90deg,#87c8a140,#e5c8794d,#ce8a9d22) 1}
 @keyframes yoru-snowfall{to{background-position:12px 89px,51px 185px,92px 179px}}
-@media(max-width:760px){.home-intro-note{font-size:11px;padding:6px 10px;gap:6px}}
+@media(max-width:760px){.home-intro{flex-wrap:wrap;gap:12px}.home-intro-note{font-size:11px;padding:6px 10px;gap:6px;max-width:100%}}
 @media(prefers-reduced-motion:reduce){.hero::after{animation:none}}
