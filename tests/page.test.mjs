@@ -5,12 +5,17 @@ import { createHash } from 'node:crypto';
 import { createPage } from '../lib/page.mjs';
 
 const page = await createPage(path.resolve('public'));
-const item = { alias: 'safe-title', name: '</script><img src=x onerror=alert(1)>', poster: 'https://cdn.anilibria.top/a.webp', genres: ['Фэнтези'], year: 2023, total: 12, rating: 8.5, description: '<'.repeat(400) };
+const item = { alias: 'safe-title', name: '</script><img src=x onerror=alert(1)>', poster: 'https://cdn.anilibria.top/a.webp', genres: ['Фэнтези'], year: '<b id="year-probe">', total: '<i id="total-probe">', rating: 8.5, description: '<'.repeat(400) };
 
 test('first screen and bootstrap escape source content without executable markup', () => {
   const html = page.render({ featured: item.alias, popular: [item], latest: [item] });
   assert.ok(html.includes('id="hero-title"'));
   assert.ok(html.includes('&lt;/script&gt;&lt;img'));
+  assert.ok(html.includes('&lt;b id=&quot;year-probe&quot;&gt;'));
+  assert.ok(html.includes('&lt;i id=&quot;total-probe&quot;&gt;'));
+  assert.ok(html.includes('Зимние вечера — для аниме'));
+  assert.match(html, /yoru-snowfall/);
+  assert.ok(!html.includes('<b id="year-probe">'));
   assert.ok(!html.includes(item.name));
   const bootstrap = JSON.parse(html.match(/<script id="home-bootstrap" type="application\/json">(.*?)<\/script>/s)[1]);
   assert.equal(bootstrap.popular[0].name, item.name);

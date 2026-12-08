@@ -48,8 +48,17 @@ try {
   await snapshot('v2-desktop-player.png');
   check('Custom player decodes real AniLibria 720p video and audio', playback);
 
-  await page.locator('#play-toggle').click();
-  await page.waitForFunction(() => state.player.video.paused);
+  await page.locator('.player-frame').hover();
+  await page.waitForFunction(() => !document.querySelector('.player-frame').classList.contains('controls-hidden'));
+  if (!await page.locator('#anime-video').evaluate(video => video.paused)) {
+    await page.locator('#play-toggle').click();
+    await page.waitForFunction(() => state.player.video.paused && document.querySelector('#play-toggle').getAttribute('aria-label') === 'Воспроизвести');
+  } else {
+    await page.locator('.player-big-play').click();
+    await page.waitForFunction(() => !state.player.video.paused);
+    await page.locator('#play-toggle').click();
+    await page.waitForFunction(() => state.player.video.paused && document.querySelector('#play-toggle').getAttribute('aria-label') === 'Воспроизвести');
+  }
   assert.equal(await page.locator('#play-toggle').getAttribute('aria-label'), 'Воспроизвести');
   await page.locator('.player-big-play').click();
   await page.waitForFunction(() => !state.player.video.paused);
@@ -60,6 +69,24 @@ try {
   await page.keyboard.press('Space');
   await page.waitForFunction(() => state.player.video.paused);
   check('Custom play, central play and keyboard pause controls');
+
+  await page.locator('[data-action="subtitle-menu"]').click();
+  assert.equal(await page.locator('#subtitle-menu').isVisible(), true);
+  await page.locator('#subtitle-file').setInputFiles({
+    name: 'ru.srt', mimeType: 'application/x-subrip',
+    buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nПривет, YORU!\n'),
+  });
+  await page.waitForFunction(() => [...state.player.video.textTracks].some(track => track.label === 'ru'));
+  if (!await page.locator('#subtitle-menu').isVisible()) await page.locator('[data-action="subtitle-menu"]').click();
+  const subtitleValue = await page.locator('#subtitle-select').evaluate(select => [...select.options].find(option => option.value.startsWith('native:'))?.value);
+  assert.ok(subtitleValue);
+  await page.locator('#subtitle-select').selectOption(subtitleValue);
+  assert.equal(await page.locator('#anime-video').evaluate(video => [...video.textTracks].find(track => track.label === 'ru')?.mode), 'showing');
+  await page.locator('#subtitle-menu').waitFor({ state: 'hidden' });
+  await page.locator('[data-action="subtitle-menu"]').click();
+  await page.locator('#subtitle-select').selectOption('-1');
+  assert.equal(await page.locator('#anime-video').evaluate(video => [...video.textTracks].find(track => track.label === 'ru')?.mode), 'disabled');
+  check('Local SRT subtitles convert to WebVTT and can be enabled and disabled');
 
   // A real pointer on the range must seek; this does not set currentTime in the test.
   const timeline = await page.locator('#seek-input').boundingBox();
@@ -101,13 +128,21 @@ try {
   assert.equal(await page.locator('#anime-video').evaluate(v => v.paused), true);
   assert.ok(Math.abs(await page.locator('#anime-video').evaluate(v => v.currentTime) - position) < 3);
   assert.equal(await page.locator('#anime-video').evaluate(v => v.playbackRate), 1.5);
+  await page.locator('#play-toggle').click();
+  await page.waitForFunction(() => !state.player.video.paused);
   await page.locator('.player-frame').focus();
   await page.keyboard.press('f');
   await page.waitForFunction(() => document.fullscreenElement?.classList.contains('player-frame'));
   assert.equal(await page.locator('.player-controls').isVisible(), true);
+  await page.waitForFunction(() => document.querySelector('.player-frame').classList.contains('controls-hidden'), null, { timeout: 6000 });
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.player-controls')).opacity) < 0.1);
+  const fullFrame = await page.locator('.player-frame').boundingBox();
+  await page.mouse.move(fullFrame.x + 75, fullFrame.y + 70);
+  await page.waitForFunction(() => !document.querySelector('.player-frame').classList.contains('controls-hidden'));
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.player-controls')).opacity) > 0.9);
   await page.keyboard.press('f');
   await page.waitForFunction(() => !document.fullscreenElement);
-  check('Quality change preserves paused position and speed; fullscreen includes custom controls');
+  check('Quality change preserves position and speed; fullscreen controls auto-hide and reappear on pointer movement');
 
   for (const width of [320, 360, 390, 540, 761, 768, 1024, 1100, 1101, 1300, 1440]) {
     await page.setViewportSize({ width, height: 900 });

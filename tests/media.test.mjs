@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMediaRelay } from '../lib/media.mjs';
+import { createMediaRelay, normalizeByteRange } from '../lib/media.mjs';
+import { upstreamRequests } from '../lib/admission.mjs';
 
 const relay = createMediaRelay('test-secret');
 const base = 'https://cache-rfn.libria.fun/videos/media/ts/9542/1/720/video.m3u8';
@@ -10,7 +11,12 @@ test('accepts only signed media URLs from the expected CDN paths', () => {
   assert.equal(relay.unwrap(wrapped.slice('/media/'.length)), base);
   assert.equal(relay.unwrap(wrapped.slice('/media/'.length) + 'x'), null);
   assert.equal(createMediaRelay('different-secret').unwrap(wrapped.slice('/media/'.length)), null);
-  for (const value of ['http://127.0.0.1:8080/private', 'https://evil.example/video.ts', 'https://libria.fun.evil.example/videos/test', 'https://cache-rfn.libria.fun:444/videos/file.ts', 'https://user:password@cache-rfn.libria.fun/videos/file.ts', 'https://cdn.anilibria.top/api/private']) assert.equal(relay.wrap(value), null);
+  for (const value of ['http://127.0.0.1:8080/private', 'https://evil.example/video.ts', 'https://libria.fun.evil.example/videos/test', 'https://media.libria.fun/videos/test', 'https://cache-rfn.libria.fun:444/videos/file.ts', 'https://user:password@cache-rfn.libria.fun/videos/file.ts', 'https://cdn.anilibria.top/api/private']) assert.equal(relay.wrap(value), null);
+});
+
+test('accepts only one well-formed, bounded HTTP byte range', () => {
+  for (const value of [undefined, '', 'bytes=0-5', 'bytes=0-', 'bytes=-500']) assert.notEqual(normalizeByteRange(value), null);
+  for (const value of ['bytes=-', 'bytes=0-1,3-4', 'bytes=4-2', 'bytes=-0', 'bytes=9999999999999999-', 'items=0-5']) assert.equal(normalizeByteRange(value), null);
 });
 
 test('relays relative segments, encryption keys and nested playlists', () => {
@@ -27,6 +33,7 @@ test('relays relative segments, encryption keys and nested playlists', () => {
 test('rejects upstream responses and playlist URLs outside the media allowlist', () => {
   assert.throws(() => relay.rewritePlaylist('<html>error</html>', base), /не вернул видеоплейлист/);
   assert.throws(() => relay.rewritePlaylist('#EXTM3U\nhttp://127.0.0.1/private', base), /Недопустимый адрес/);
+  assert.throws(() => relay.rewritePlaylist(['#EXTM3U', ...Array(30_000).fill('x')].join('\n'), base), /Переписанный видеоплейлист слишком большой/);
 });
 
 test('follows provider CDN redirects and rejects redirects to private or unrelated hosts', async () => {
@@ -36,7 +43,8 @@ test('follows provider CDN redirects and rejects redirects to private or unrelat
     calls.push(url);
     return url === base ? new Response(null, { status: 302, headers: { location: target } }) : new Response('video');
   });
-  assert.equal(await response.text(), 'video');
+  try { assert.equal(await response.text(), 'video'); }
+  finally { response.releaseUpstream(); }
   assert.deepEqual(calls, [base, target]);
   for (const target of ['http://127.0.0.1/admin', 'https://evil.example/media']) {
     let count = 0;
@@ -46,6 +54,15 @@ test('follows provider CDN redirects and rejects redirects to private or unrelat
     }), /Недопустимое перенаправление/);
     assert.equal(count, 1);
   }
+});
+
+test('holds an upstream concurrency slot until the relayed response is consumed', async () => {
+  const activeBefore = upstreamRequests.stats().active;
+  const response = await relay.fetchUpstream(base, {}, async () => new Response('video'));
+  assert.equal(upstreamRequests.stats().active, activeBefore + 1);
+  try { assert.equal(await response.text(), 'video'); }
+  finally { response.releaseUpstream(); }
+  assert.equal(upstreamRequests.stats().active, activeBefore);
 });
 
 test('new studios relay only expected video paths and AniDUB encryption keys', () => {
@@ -61,9 +78,10 @@ test('new studios relay only expected video paths and AniDUB encryption keys', (
 test('sets the appropriate media referer again after a CDN redirect', async () => {
   const target = 'https://thallium.cloud2.solodcdn.com/useruploads/fixture/seg.ts';
   const referers = [];
-  await relay.fetchUpstream('https://play.dreamerscast.com/hls/fixture/seg.m4s', {}, async (url, options) => {
+  const response = await relay.fetchUpstream('https://play.dreamerscast.com/hls/fixture/seg.m4s', {}, async (url, options) => {
     referers.push(options.headers.Referer);
     return url === target ? new Response('video') : new Response(null, { status: 302, headers: { location: target } });
   });
+  response.releaseUpstream();
   assert.deepEqual(referers, ['https://dreamerscast.com/', 'https://kodikplayer.com/']);
 });

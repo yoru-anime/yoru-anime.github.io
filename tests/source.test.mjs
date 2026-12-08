@@ -30,6 +30,15 @@ test('normalizes catalog posters, genres and completed series', () => {
   assert.equal(result.items[0].ongoing, false);
 });
 
+test('coerces source-provided year, totals, and episode ordinals to bounded numbers', () => {
+  const result = extractCatalog(html({ data: { 'anime:catalog:releases': { total: '<img id="count">', releases: [{ id: 1, alias: 'probe', name: 'Probe', year: '<b id="year">', episodesTotal: '<i id="episodes">' }] } } }));
+  assert.equal(result.total, 0);
+  assert.equal(result.items[0].year, 0);
+  assert.equal(result.items[0].total, 0);
+  const release = extractRelease(html({ data: { 'anime:releases:one:probe': { id: 1, alias: 'probe', name: 'Probe', episodes: [{ ordinal: '<img id="ordinal">', name: 'Probe episode' }] } } }), 'probe');
+  assert.equal(release.episodes[0].number, 0);
+});
+
 test('keeps actual episode order, source restrictions and available qualities', () => {
   const release = extractRelease(html({ data: { 'anime:releases:one:test-anime': {
     id: 1, alias: 'test-anime', name: 'Аниме', genres: [{ name: 'Приключения' }],

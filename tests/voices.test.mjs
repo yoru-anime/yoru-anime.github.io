@@ -76,8 +76,14 @@ test('AniDUB master, playlist, key and segments use the same identity for signed
   const episode = await getVoiceEpisode({alias:`identity-fixture-${Date.now()}`,english:'Fixture Series',year:2023}, 'anidub', 1);
   const relay = createMediaRelay('test');
   const response = await relay.fetchUpstream(episode.sources[720]);
-  const playlist = relay.rewritePlaylist(await response.text(), master);
+  let playlist;
+  try { playlist = relay.rewritePlaylist(await response.text(), master); }
+  finally { response.releaseUpstream(); }
   const targets = [...playlist.matchAll(/\/media\/([A-Za-z0-9_.-]+)/g)].map(m => relay.unwrap(m[1]));
   assert.equal(targets.length, 2);
-  for (const url of targets) assert.equal((await relay.fetchUpstream(url)).status, 200);
+  for (const url of targets) {
+    const segment = await relay.fetchUpstream(url);
+    try { assert.equal(segment.status, 200); }
+    finally { segment.releaseUpstream(); }
+  }
 });

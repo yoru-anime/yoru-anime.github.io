@@ -204,12 +204,12 @@ function animeCard(item) {
       <img src="${escapeHTML(legacy ? '/assets/favicon.svg' : item.poster || '/assets/favicon.svg')}" alt="${escapeHTML(item.name)}" loading="lazy" decoding="async" width="350" height="500">
       ${item.rating ? `<span class="card-rating">${icon('star')}${Number(item.rating).toFixed(1)}</span>` : ''}
       <span class="poster-play">${icon('play')}</span>
-      <span class="card-episodes">${icon('film')}${item.total ? item.type === 'Фильм' ? 'Полный фильм' : `${item.total} ${plural(item.total, ['серия', 'серии', 'серий'])}` : item.ongoing ? 'Онгоинг' : 'Скоро'}</span>
+      <span class="card-episodes">${icon('film')}${item.total ? item.type === 'Фильм' ? 'Полный фильм' : `${escapeHTML(item.total)} ${plural(item.total, ['серия', 'серии', 'серий'])}` : item.ongoing ? 'Онгоинг' : 'Скоро'}</span>
       ${item.ongoing ? '<span class="card-ongoing" title="Онгоинг"></span>' : ''}
     </button>
     <button class="card-bookmark${saved ? ' saved' : ''}" type="button" data-action="favorite" data-alias="${alias}" aria-pressed="${saved}" aria-label="${saved ? 'Убрать из избранного' : 'Добавить в избранное'}" title="${saved ? 'Убрать из избранного' : 'Добавить в избранное'}">${icon('bookmark')}</button>
     <button class="card-name" type="button" data-action="${legacy ? 'find-anime' : 'details'}" data-alias="${alias}">${escapeHTML(item.name)}</button>
-    <p class="card-info"><span>${item.year || ''}</span><i></i><span class="card-genre">${escapeHTML(item.genres?.[0] || item.type)}</span></p>${legacy ? '<p class="card-voice">Найти в AniLibria</p>' : ''}
+    <p class="card-info"><span>${escapeHTML(item.year || '')}</span><i></i><span class="card-genre">${escapeHTML(item.genres?.[0] || item.type)}</span></p>${legacy ? '<p class="card-voice">Найти в AniLibria</p>' : ''}
   </article>`;
 }
 
@@ -252,7 +252,7 @@ function renderHome() {
       <div class="hero-content">
         <p class="eyebrow"><span class="hero-pick">ВЫБОР YORU</span>ИСТОРИЯ, КОТОРАЯ ОСТАНЕТСЯ С ТОБОЙ</p>
         <h1 id="hero-title">${featured.alias === 'sousou-no-frieren' ? '<span class="hero-title-prefix">Провожающая в последний путь</span>Фрирен' : escapeHTML(featured.name)}</h1>
-        <div class="hero-meta"><span class="rating">${icon('star')}${Number(featured.rating).toFixed(1)}</span><i class="meta-divider"></i><span>${featured.year}</span><span>${featured.total} серий</span><span>Фэнтези</span><span class="age-label">${escapeHTML(featured.age)}</span></div>
+        <div class="hero-meta"><span class="rating">${icon('star')}${Number(featured.rating).toFixed(1)}</span><i class="meta-divider"></i><span>${escapeHTML(featured.year)}</span><span>${escapeHTML(featured.total)} серий</span><span>Фэнтези</span><span class="age-label">${escapeHTML(featured.age)}</span></div>
         <p class="hero-description">Большое путешествие закончилось. Но для эльфийской волшебницы самое важное только начинается — понять тех, кто был рядом.</p>
         <div class="hero-actions"><button class="button primary" type="button" data-action="watch" data-alias="${alias}">${icon('play', 'fill-play')}Смотреть аниме</button><button class="button secondary" type="button" data-action="favorite" data-alias="${alias}" aria-pressed="${isFavorite(featured.alias)}">${icon(isFavorite(featured.alias) ? 'check' : 'bookmark')}<span>${isFavorite(featured.alias) ? 'В избранном' : 'В избранное'}</span></button></div>
       </div>
@@ -345,7 +345,7 @@ async function openDetail(alias) {
     const saved = state.library.history[alias];
     const available = release.episodes.some(episodeAvailable);
     detailDialog.setAttribute('aria-label', release.name);
-    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button><div class="detail-hero"><div class="detail-layout"><img class="detail-poster" src="${escapeHTML(release.poster)}" alt="${escapeHTML(release.name)}"><div class="detail-copy"><span class="eyebrow">${icon('headphones')}ОЗВУЧКА ANILIBRIA</span><h2>${escapeHTML(release.name)}</h2><p class="english-name">${escapeHTML(release.english)}</p><div class="detail-meta">${release.rating ? `<span class="rating">${icon('star')}${release.rating.toFixed(1)}</span>` : ''}<span>${release.year}</span><span>${escapeHTML(release.type)}</span><span>${release.total} серий</span><span>${release.duration} мин</span><span class="age-label">${escapeHTML(release.age)}</span></div><div class="detail-genres">${release.genres.map(genre => `<span>${escapeHTML(genre)}</span>`).join('')}</div><div class="detail-actions">${available ? `<button class="button primary" type="button" data-action="watch" data-alias="${escapeHTML(alias)}">${icon('play', 'fill-play')}${saved ? 'Продолжить' : 'Смотреть'}</button>` : ''}<button class="button secondary" type="button" data-action="favorite" data-alias="${escapeHTML(alias)}" aria-pressed="${isFavorite(alias)}">${icon(isFavorite(alias) ? 'check' : 'bookmark')}<span>${isFavorite(alias) ? 'В избранном' : 'В избранное'}</span></button></div></div></div><p class="detail-description">${escapeHTML(release.description)}</p>${release.members.length ? `<p class="detail-members"><strong>Знакомые голоса:</strong> ${release.members.map(escapeHTML).join(', ')}</p>` : ''}${release.stale ? '<p class="source-notice">Показываем сохранённые данные. Источник временно недоступен.</p>' : ''}</div><section class="detail-episodes"><div class="detail-episodes-heading"><h3>Устраивайся поудобнее</h3><span>${release.episodes.length} из ${release.total} серий</span></div>${available ? `<div class="episodes-grid">${release.episodes.map(episode => `<button class="episode-number${saved && saved.episode >= episode.number ? ' seen' : ''}" type="button" data-action="watch" data-alias="${escapeHTML(alias)}" data-episode="${episode.number}" title="${episode.number}. ${escapeHTML(episode.name)}"${!Object.keys(episode.sources).length ? ' disabled' : ''}>${episode.number}</button>`).join('')}</div>` : `<p class="source-notice">${release.restriction ? 'Просмотр этого релиза ограничен источником.' : 'Команда пока не опубликовала доступные для просмотра серии.'} Подробности — на странице AniLibria.</p>`}<a class="detail-source" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Страница на AniLibria${icon('arrow-up-right')}</a></section>`;
+    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button><div class="detail-hero"><div class="detail-layout"><img class="detail-poster" src="${escapeHTML(release.poster)}" alt="${escapeHTML(release.name)}"><div class="detail-copy"><span class="eyebrow">${icon('headphones')}ОЗВУЧКА ANILIBRIA</span><h2>${escapeHTML(release.name)}</h2><p class="english-name">${escapeHTML(release.english)}</p><div class="detail-meta">${release.rating ? `<span class="rating">${icon('star')}${release.rating.toFixed(1)}</span>` : ''}<span>${escapeHTML(release.year)}</span><span>${escapeHTML(release.type)}</span><span>${escapeHTML(release.total)} серий</span><span>${escapeHTML(release.duration)} мин</span><span class="age-label">${escapeHTML(release.age)}</span></div><div class="detail-genres">${release.genres.map(genre => `<span>${escapeHTML(genre)}</span>`).join('')}</div><div class="detail-actions">${available ? `<button class="button primary" type="button" data-action="watch" data-alias="${escapeHTML(alias)}">${icon('play', 'fill-play')}${saved ? 'Продолжить' : 'Смотреть'}</button>` : ''}<button class="button secondary" type="button" data-action="favorite" data-alias="${escapeHTML(alias)}" aria-pressed="${isFavorite(alias)}">${icon(isFavorite(alias) ? 'check' : 'bookmark')}<span>${isFavorite(alias) ? 'В избранном' : 'В избранное'}</span></button></div></div></div><p class="detail-description">${escapeHTML(release.description)}</p>${release.members.length ? `<p class="detail-members"><strong>Знакомые голоса:</strong> ${release.members.map(escapeHTML).join(', ')}</p>` : ''}${release.stale ? '<p class="source-notice">Показываем сохранённые данные. Источник временно недоступен.</p>' : ''}</div><section class="detail-episodes"><div class="detail-episodes-heading"><h3>Устраивайся поудобнее</h3><span>${release.episodes.length} из ${escapeHTML(release.total)} серий</span></div>${available ? `<div class="episodes-grid">${release.episodes.map(episode => `<button class="episode-number${saved && saved.episode >= episode.number ? ' seen' : ''}" type="button" data-action="watch" data-alias="${escapeHTML(alias)}" data-episode="${escapeHTML(episode.number)}" title="${escapeHTML(episode.number)}. ${escapeHTML(episode.name)}"${!Object.keys(episode.sources).length ? ' disabled' : ''}>${escapeHTML(episode.number)}</button>`).join('')}</div>` : `<p class="source-notice">${release.restriction ? 'Просмотр этого релиза ограничен источником.' : 'Команда пока не опубликовала доступные для просмотра серии.'} Подробности — на странице AniLibria.</p>`}<a class="detail-source" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Страница на AniLibria${icon('arrow-up-right')}</a></section>`;
     document.title = `${release.name} — YORU`;
     $('.dialog-close', detailDialog)?.focus({ preventScroll: true });
   } catch (error) {
@@ -550,6 +550,8 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   player.loadTimer = null;
   player.networkRecoveries = 0;
   player.mediaRecoveries = 0;
+  player.subtitleTracks = [];
+  refreshSubtitleMenu(player);
   showPlayerStatus(playerLoading());
   const source = player.episode.sources[quality];
   const url = source ? backendURL(source) : null;
@@ -588,6 +590,12 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   if (window.Hls?.isSupported()) {
     const hls = new window.Hls({ startPosition: resume > 0 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true, xhrSetup: setupMediaRequest });
     player.hls = hls;
+    if (window.Hls.Events.SUBTITLE_TRACKS_UPDATED) hls.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
+      if (!isCurrent()) return;
+      player.subtitleTracks = data.subtitleTracks || hls.subtitleTracks || [];
+      refreshSubtitleMenu(player);
+    });
+    if (window.Hls.Events.SUBTITLE_TRACK_SWITCH) hls.on(window.Hls.Events.SUBTITLE_TRACK_SWITCH, () => refreshSubtitleMenu(player));
     hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
       if (!isCurrent() || !player.video.paused || !player.video.seeking) return;
       // Some studios start the first decodable frame slightly after a seek.

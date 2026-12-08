@@ -95,6 +95,16 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
   assert.equal((await call('/data/home', { headers: { origin: 'https://evil.example' } })).status, 403);
   for (const route of ['/private/accounts.sqlite', '/.env', '/deploy.config.json']) assert.equal((await call(route, { headers: { origin: publicOrigin } })).status, 404);
+  const dataAddress = '198.51.100.80';
+  let generalResponse;
+  for (let index = 0; index < 121; index++) generalResponse = await call('/data/home', { headers: { 'x-real-ip': dataAddress } });
+  assert.equal(generalResponse.status, 429);
+  assert.equal(generalResponse.headers.get('retry-after'), '60');
+  const voicesAddress = '198.51.100.81';
+  let voicesResponse;
+  for (let index = 0; index < 31; index++) voicesResponse = await call('/data/voices/not-a-real-alias/studioband/not-an-episode', { headers: { 'x-real-ip': voicesAddress } });
+  assert.equal(voicesResponse.status, 429);
+  assert.equal(voicesResponse.headers.get('retry-after'), '60');
   const credentials = { username: 'HostedUser', password: 'Hosted test password 2026' };
   const registered = await call('/account/register', { body: credentials });
   assert.equal(registered.status, 201);

@@ -8,11 +8,13 @@ import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ROOT, getCatalog, getRelease, SourceError } from './lib/source.mjs';
-import { createMediaRelay } from './lib/media.mjs';
+import { createMediaRelay, normalizeByteRange } from './lib/media.mjs';
+import { createAdmission } from './lib/admission.mjs';
+import { readTextLimited } from './lib/response-body.mjs';
 import { getVoiceOptions, getVoiceEpisode } from './lib/voices.mjs';
 import { createAccounts, AccountError } from './lib/accounts.mjs';
 import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
-import { tunnelState, isTunnelRequest } from './lib/public-access.mjs';
+import { tunnelState, isTunnelRequest, clientAddress } from './lib/public-access.mjs';
 import { createPage } from './lib/page.mjs';
 import { createApplication } from './lib/application.mjs';
 import { readDeployment } from './lib/deployment.mjs';
@@ -26,6 +28,7 @@ const deployment = await readDeployment();
 const frontendAccess = createFrontendAccess(deployment.siteOrigin);
 const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin, passwordJobs: hosted ? 1 : 2, databaseUrl: process.env.YORU_DATABASE_URL || '', initializeDatabase: !serverless });
 const media = createMediaRelay(process.env.YORU_MEDIA_SECRET ? Buffer.from(process.env.YORU_MEDIA_SECRET, 'hex') : randomBytes(32));
+const admission = createAdmission();
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
 const page = await createPage(PUBLIC);
@@ -101,6 +104,9 @@ export async function handleRequest(req, res) {
     if (access?.status === 204) { res.writeHead(204); return res.end(); }
     if (access) return json(res, access.status, { error: access.error }, req);
     if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!hosted && !req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
+    if (url.pathname.startsWith('/data/') && ['GET', 'HEAD'].includes(req.method)) {
+      await accounts.limitPublicData(req, { voices: url.pathname.startsWith('/data/voices/') });
+    }
     if (await accounts.handle(req, res, url.pathname, json)) return;
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' });
 
@@ -144,20 +150,31 @@ export async function handleRequest(req, res) {
     if (url.pathname.startsWith('/media/')) {
       const remote = media.unwrap(url.pathname.slice('/media/'.length));
       if (!remote) return json(res, 403, { error: 'Недопустимый адрес медиа.' });
+      const range = normalizeByteRange(req.headers.range);
+      if (range === null) {
+        res.setHeader('Content-Range', 'bytes */*');
+        return json(res, 416, { error: 'Некорректный диапазон видео.' }, req);
+      }
+      const permit = admission.media(clientAddress(req));
+      if (!permit.allowed) {
+        res.setHeader('Retry-After', String(permit.retryAfter));
+        return json(res, permit.status, { error: permit.status === 429 ? 'Слишком много запросов к видео. Подожди немного.' : 'Сейчас слишком много одновременных запросов. Попробуй ещё раз.' }, req);
+      }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 35_000);
       res.on('close', () => controller.abort());
+      let upstream;
       try {
         const headers = {};
-        if (req.headers.range && /^bytes=\d*-\d*$/.test(req.headers.range)) headers.Range = req.headers.range;
-        const upstream = await media.fetchUpstream(remote, { headers, signal: controller.signal });
+        if (range) headers.Range = range;
+        upstream = await media.fetchUpstream(remote, { headers, signal: controller.signal });
         if (!upstream.ok) {
           await upstream.body?.cancel();
           return json(res, upstream.status === 404 ? 404 : 502, { error: 'Видеосервер выбранной озвучки временно недоступен.' });
         }
         const isPlaylist = new URL(remote).pathname.endsWith('.m3u8');
         if (isPlaylist) {
-          const text = media.rewritePlaylist(await upstream.text(), remote);
+          const text = media.rewritePlaylist(await readTextLimited(upstream, 2_000_000), remote);
           res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'private, max-age=60' });
           return res.end(req.method === 'HEAD' ? undefined : text);
         }
@@ -169,7 +186,7 @@ export async function handleRequest(req, res) {
         if (req.method === 'HEAD') { await upstream.body?.cancel(); return res.end(); }
         await pipeline(Readable.fromWeb(upstream.body), res);
         return;
-      } finally { clearTimeout(timeout); }
+      } finally { clearTimeout(timeout); upstream?.releaseUpstream?.(); permit.release(); }
     }
 
     if (url.pathname === '/application.js') {
@@ -210,6 +227,7 @@ export async function handleRequest(req, res) {
     if (res.destroyed || res.writableEnded) return;
     if (res.headersSent) return res.destroy();
     if (!(error instanceof SourceError) && !(error instanceof AccountError)) console.error(error.message);
+    if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
     json(res, error.status || 502, { error: error instanceof SourceError || error instanceof AccountError ? error.message : 'Не удалось загрузить данные. Попробуйте ещё раз.' });
   }
 }

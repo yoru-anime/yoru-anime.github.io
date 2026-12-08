@@ -1,11 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createAccounts, hashPassword, verifyPassword, cleanLibrary } from '../lib/accounts.mjs';
+import { createAccounts, hashPassword, verifyPassword, cleanLibrary, readJSON } from '../lib/accounts.mjs';
+
+const testHasher = async password => `test-hash$${createHash('sha256').update(password).digest('hex')}`;
+const testVerifier = async (password, encoded) => encoded === await testHasher(password);
+
+async function accountCall(accounts, route, body, options = {}) {
+  const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
+  req.method = options.method || (body ? 'POST' : 'GET');
+  req.socket = { encrypted: options.encrypted !== false, remoteAddress: options.ip || '127.0.0.1' };
+  req.headers = { host: 'localhost:4174', origin: 'https://localhost:4174', 'content-type': 'application/json', 'x-yoru-request': '1', ...options.headers };
+  if (options.cookie) req.headers.cookie = options.cookie.split(';')[0];
+  if (options.csrf) req.headers['x-csrf-token'] = options.csrf;
+  const headers = {};
+  const res = { setHeader: (key, value) => { headers[key] = value; } };
+  let result;
+  try { await accounts.handle(req, res, `/account/${route}`, (_, status, data) => { result = { status, data, headers }; }); }
+  catch (error) { result = { status: error.status || 500, data: { error: error.message }, headers, retryAfter: error.retryAfter }; }
+  return result;
+}
 
 test('scrypt uses unique salts and verifies only the right password', async () => {
   const first = await hashPassword('Тестовый длинный пароль');
@@ -33,7 +52,7 @@ test('accounts protect sessions, libraries and password changes', async t => {
     const res = { setHeader: (key, value) => { headers[key] = value; } };
     let result;
     try { await accounts.handle(req, res, `/account/${route}`, (_, status, data) => { result = { status, data, headers }; }); }
-    catch (error) { result = { status: error.status || 500, data: { error: error.message }, headers }; }
+    catch (error) { result = { status: error.status || 500, data: { error: error.message }, headers, retryAfter: error.retryAfter }; }
     return result;
   }
   let first, second;
@@ -88,9 +107,131 @@ test('accounts protect sessions, libraries and password changes', async t => {
   });
   await t.test('throttles repeated attempts even for unknown usernames', async () => {
     let final;
-    for (let index = 0; index < 9; index++) final = await call('login', { username: 'NoSuchUser', password }, { ip: '26.1.2.3' });
+    const originalNow = Date.now;
+    Date.now = () => 1_800_000_000_000;
+    try {
+      for (let index = 0; index < 9; index++) final = await call('login', { username: 'NoSuchUser', password }, { ip: '26.1.2.3' });
+    } finally { Date.now = originalNow; }
     assert.equal(final.status, 429);
+    assert.equal(final.retryAfter, 900);
   });
+});
+
+test('a verified login cannot issue a session after a concurrent password change', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yoru-login-race-'));
+  const filename = path.join(directory, 'accounts.sqlite');
+  let verifiedResolve, releaseResolve;
+  const verified = new Promise(resolve => { verifiedResolve = resolve; });
+  const released = new Promise(resolve => { releaseResolve = resolve; });
+  let pauseNext = true;
+  const gatedVerifier = async (password, encoded) => {
+    const valid = await testVerifier(password, encoded);
+    if (password === 'Old password for race test' && pauseNext) {
+      pauseNext = false;
+      verifiedResolve();
+      await released;
+    }
+    return valid;
+  };
+  const first = await createAccounts(filename, { passwordHasher: testHasher, passwordVerifier: gatedVerifier });
+  const second = await createAccounts(filename, { initializeDatabase: false, passwordHasher: testHasher, passwordVerifier: testVerifier });
+  t.after(async () => { await Promise.all([first.close(), second.close()]); await rm(directory, { recursive: true, force: true }); });
+
+  const oldPassword = 'Old password for race test';
+  const registered = await accountCall(first, 'register', { username: 'LoginRace', password: oldPassword });
+  assert.equal(registered.status, 201);
+  const staleLogin = accountCall(first, 'login', { username: 'LoginRace', password: oldPassword });
+  await verified;
+
+  const changed = await accountCall(second, 'password', { oldPassword, password: 'Changed password for race' }, { cookie: registered.headers['Set-Cookie'], csrf: registered.data.csrf });
+  assert.equal(changed.status, 200);
+  releaseResolve();
+  const loginResult = await staleLogin;
+  assert.equal(loginResult.status, 401);
+  assert.equal(loginResult.headers['Set-Cookie'], undefined);
+  assert.equal((await accountCall(first, 'me', null, { cookie: registered.headers['Set-Cookie'] })).data.user, null);
+  assert.equal((await accountCall(first, 'me', null, { cookie: changed.headers['Set-Cookie'] })).data.user.username, 'LoginRace');
+});
+
+test('only one concurrent password change using the same old hash succeeds', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yoru-password-race-'));
+  const filename = path.join(directory, 'accounts.sqlite');
+  let hashingResolve, releaseResolve;
+  const bothHashing = new Promise(resolve => { hashingResolve = resolve; });
+  const released = new Promise(resolve => { releaseResolve = resolve; });
+  let waiting = 0;
+  const gatedHasher = async password => {
+    if (password === 'New password option A' || password === 'New password option B') {
+      waiting++;
+      if (waiting === 2) hashingResolve();
+      await released;
+    }
+    return testHasher(password);
+  };
+  const accounts = await createAccounts(filename, { passwordHasher: gatedHasher, passwordVerifier: testVerifier, passwordJobs: 2 });
+  t.after(async () => { await accounts.close(); await rm(directory, { recursive: true, force: true }); });
+
+  const oldPassword = 'Original password for race';
+  const registered = await accountCall(accounts, 'register', { username: 'PasswordRace', password: oldPassword });
+  assert.equal(registered.status, 201);
+  const options = { cookie: registered.headers['Set-Cookie'], csrf: registered.data.csrf };
+  const changeA = accountCall(accounts, 'password', { oldPassword, password: 'New password option A' }, options);
+  const changeB = accountCall(accounts, 'password', { oldPassword, password: 'New password option B' }, options);
+  await bothHashing;
+  releaseResolve();
+  const results = await Promise.all([changeA, changeB]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 401]);
+  const winner = results.find(result => result.status === 200);
+  assert.equal((await accountCall(accounts, 'me', null, { cookie: registered.headers['Set-Cookie'] })).data.user, null);
+  assert.equal((await accountCall(accounts, 'me', null, { cookie: winner.headers['Set-Cookie'] })).data.user.username, 'PasswordRace');
+});
+
+test('public data rate limits are durable, distinct for voices, and report retry time', async t => {
+  const accounts = await createAccounts(':memory:', { passwordHasher: testHasher });
+  t.after(() => accounts.close());
+  const originalNow = Date.now;
+  Date.now = () => 1_800_000_000_000;
+  const req = ip => ({ headers: {}, socket: { remoteAddress: ip } });
+  try {
+    for (let index = 0; index < 30; index++) await accounts.limitPublicData(req('192.0.2.30'), { voices: true });
+    await assert.rejects(accounts.limitPublicData(req('192.0.2.30'), { voices: true }), error => error.status === 429 && error.retryAfter === 60);
+    for (let index = 0; index < 120; index++) await accounts.limitPublicData(req('192.0.2.31'));
+    await assert.rejects(accounts.limitPublicData(req('192.0.2.31')), error => error.status === 429 && error.retryAfter === 60);
+  } finally { Date.now = originalNow; }
+});
+
+test('public traffic periodically removes expired rate-limit identities', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yoru-rate-limit-cleanup-'));
+  const filename = path.join(directory, 'accounts.sqlite');
+  const accounts = await createAccounts(filename, { passwordHasher: testHasher });
+  const observer = new DatabaseSync(filename);
+  t.after(async () => { observer.close(); await accounts.close(); await rm(directory, { recursive: true, force: true }); });
+  observer.prepare('INSERT INTO rate_limits VALUES (?, ?, ?)').run('stale-client', Date.now() - 24 * 60 * 60_000 - 1, 1);
+  await accounts.limitPublicData({ headers: {}, socket: { remoteAddress: '192.0.2.99' } });
+  assert.equal(observer.prepare('SELECT COUNT(*) AS count FROM rate_limits WHERE key=?').get('stale-client').count, 0);
+});
+
+test('readJSON rejects oversized declared bodies before reading the stream', async () => {
+  const req = Readable.from([Buffer.from('{"ok":true}')]);
+  req.headers = { 'content-type': 'application/json', 'content-length': '101' };
+  await assert.rejects(readJSON(req, 100), error => error.status === 413);
+  assert.equal(req.readableDidRead, false);
+});
+
+test('SQL-looking credentials remain data and cannot bypass or modify another account', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yoru-sql-probe-'));
+  const filename = path.join(directory, 'accounts.sqlite');
+  const accounts = await createAccounts(filename, { passwordHasher: testHasher, passwordVerifier: testVerifier });
+  t.after(async () => { await accounts.close(); await rm(directory, { recursive: true, force: true }); });
+  const password = "' OR 1=1; DROP TABLE users; -- test value";
+  const created = await accountCall(accounts, 'register', { username: 'SqlProbe', password });
+  assert.equal(created.status, 201);
+  assert.equal((await accountCall(accounts, 'login', { username: 'SqlProbe', password: "' OR 1=1 -- not the password" })).status, 401);
+  assert.equal((await accountCall(accounts, 'login', { username: "' OR 1=1 --", password })).status, 400);
+  assert.equal((await accountCall(accounts, 'login', { username: 'SqlProbe', password })).status, 200);
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try { assert.equal(db.prepare('SELECT COUNT(*) AS count FROM users').get().count, 1); }
+  finally { db.close(); }
 });
 
 test('stored collections reject invalid shapes and unsafe image URLs', () => {
