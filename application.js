@@ -340,7 +340,7 @@ function renderHome() {
   const history = historyEntries().filter(entry => !entry.completed || entry.episode < entry.release.total).slice(0, 3);
   const alias = escapeHTML(featured.alias);
   main.innerHTML = `
-    <div class="home-intro"><div><p class="eyebrow">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p><h2>Оставь день за кадром<span class="accent">.</span></h2></div><span class="home-intro-note">Устраивайся поудобнее${icon('moon')}</span></div>
+    <div class="home-intro"><div><p class="eyebrow">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p><h2>Оставь день за кадром<span class="accent">.</span></h2></div><span class="home-intro-note">Зимние вечера — для аниме</span></div>
     <section class="hero" aria-labelledby="hero-title">
       <picture><source media="(max-width: 760px)" srcset="/assets/frieren-mobile.webp"><img class="hero-image" src="/assets/frieren-hero.webp" alt="Фрирен с волшебным посохом под синим небом" fetchpriority="high" width="1920" height="1080"></picture>
       <div class="hero-voice">${icon('headphones')}AniLibria<span class="online-dot"></span></div>
