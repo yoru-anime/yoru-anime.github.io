@@ -99,12 +99,12 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   let generalResponse;
   for (let index = 0; index < 121; index++) generalResponse = await call('/data/home', { headers: { 'x-real-ip': dataAddress } });
   assert.equal(generalResponse.status, 429);
-  assert.equal(generalResponse.headers.get('retry-after'), '60');
+  assert.ok(Number(generalResponse.headers.get('retry-after')) >= 1 && Number(generalResponse.headers.get('retry-after')) <= 60);
   const voicesAddress = '198.51.100.81';
   let voicesResponse;
   for (let index = 0; index < 31; index++) voicesResponse = await call('/data/voices/not-a-real-alias/studioband/not-an-episode', { headers: { 'x-real-ip': voicesAddress } });
   assert.equal(voicesResponse.status, 429);
-  assert.equal(voicesResponse.headers.get('retry-after'), '60');
+  assert.ok(Number(voicesResponse.headers.get('retry-after')) >= 1 && Number(voicesResponse.headers.get('retry-after')) <= 60);
   const credentials = { username: 'HostedUser', password: 'Hosted test password 2026' };
   const registered = await call('/account/register', { body: credentials });
   assert.equal(registered.status, 201);

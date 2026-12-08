@@ -16,6 +16,7 @@
     "test:accounts-browser": "node scripts/check-accounts-browser.mjs",
     "test:public-browser": "node scripts/check-public-browser.mjs",
     "test:loading-browser": "node scripts/check-loading-browser.mjs",
+    "test:optimization-browser": "node scripts/check-optimization-browser.mjs",
     "test:mobile-browser": "node scripts/check-mobile-browser.mjs",
     "test:player-browser": "node scripts/check-player-browser.mjs",
     "test:voices-browser": "node scripts/check-voices-browser.mjs",

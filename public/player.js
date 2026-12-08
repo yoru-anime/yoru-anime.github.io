@@ -1,5 +1,9 @@
 'use strict';
 
+// A timed-out script can finish after a retry. Install the controls once.
+(() => {
+if (typeof window.watchMarkup === 'function') return;
+
 Object.assign(ICONS, {
   pause: '<path d="M7 4h3v16H7zM14 4h3v16h-3z"/>',
   volume: '<path d="m11 4-6 5H2v6h3l6 5V4ZM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
@@ -393,3 +397,6 @@ function bindCustomControls(player) {
   };
   refreshSubtitleMenu(player);
 }
+
+Object.assign(window, { watchMarkup, VOICE_LABELS, voiceEpisodes, paintVoices, loadPlayerVoices, switchVoice, refreshSubtitleMenu, togglePlayback, seekPlayer, togglePlayerFullscreen, bindCustomControls });
+})();

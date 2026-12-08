@@ -11,7 +11,7 @@ test('Pages build is a standalone website with strict CSP and no server or priva
   t.after(() => rm(outputDirectory, { recursive: true, force: true }));
   const deployment = { siteOrigin: 'https://yoru-anime.github.io', backendOrigin: 'https://backend.example' };
   await buildPages({ outputDirectory, deployment, sourceCommit: 'test-commit' });
-  assert.deepEqual((await readdir(outputDirectory)).sort(), ['.nojekyll', '404.html', 'application.js', 'assets', 'build.json', 'index.html', 'vendor']);
+  assert.deepEqual((await readdir(outputDirectory)).sort(), ['.nojekyll', '404.html', 'application.js', 'assets', 'build.json', 'index.html', 'player.js', 'vendor']);
   const html = await readFile(path.join(outputDirectory, 'index.html'), 'utf8');
   assert.match(html, /<h1 id="hero-title">/);
   assert.match(html, /id="home-bootstrap"/);
@@ -20,7 +20,18 @@ test('Pages build is a standalone website with strict CSP and no server or priva
   assert.match(html, /script-src 'self' 'sha256-/);
   assert.match(html, /frame-src 'none'/);
   assert.doesNotMatch(html, /<!--yoru:|unsafe-inline|localhost-key|accounts\.sqlite/);
-  new vm.Script(await readFile(path.join(outputDirectory, 'application.js'), 'utf8'));
+  const application = await readFile(path.join(outputDirectory, 'application.js'), 'utf8');
+  const player = await readFile(path.join(outputDirectory, 'player.js'), 'utf8');
+  new vm.Script(application);
+  new vm.Script(player);
+  assert.match(application, /const PLAYER_SCRIPT_URL = '\/player\.js\?v=[a-f0-9]{16}'/);
+  assert.doesNotMatch(application, /function watchMarkup\(/);
+  assert.match(player, /function watchMarkup\(/);
+  const context = vm.createContext({ window: {}, ICONS: {} });
+  vm.runInContext(player, context);
+  const controls = context.window.watchMarkup;
+  vm.runInContext(player, context);
+  assert.equal(context.window.watchMarkup, controls, 'A late player download must not install the controls twice');
   assert.ok((await readFile(path.join(outputDirectory, 'vendor', 'hls.min.js'))).length > 100000);
   assert.match(await readFile(path.join(outputDirectory, 'vendor', 'hls.js-LICENSE.txt'), 'utf8'), /Apache License/);
   const manifest = JSON.parse(await readFile(path.join(outputDirectory, 'build.json'), 'utf8'));

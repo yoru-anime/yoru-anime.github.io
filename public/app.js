@@ -55,6 +55,8 @@ const state = {
   items: new Map(),
   releases: new Map(),
   releasePending: new Map(),
+  catalogs: new Map(),
+  catalogPending: new Map(),
   routeId: 0,
   detailId: 0,
   view: '',
@@ -164,6 +166,21 @@ async function loadRelease(alias, refresh = false) {
   });
   state.releasePending.set(alias, pending);
   try { return await pending; } finally { if (state.releasePending.get(alias) === pending) state.releasePending.delete(alias); }
+}
+
+async function loadCatalog(query) {
+  const key = `/data/catalog?${query}`;
+  const cached = state.catalogs.get(key);
+  if (cached && Date.now() - cached.savedAt < 120_000) return cached.value;
+  if (state.catalogPending.has(key)) return state.catalogPending.get(key);
+  const pending = request(key).then(value => {
+    state.catalogs.delete(key);
+    state.catalogs.set(key, { value, savedAt: Date.now() });
+    while (state.catalogs.size > 12) state.catalogs.delete(state.catalogs.keys().next().value);
+    return value;
+  });
+  state.catalogPending.set(key, pending);
+  try { return await pending; } finally { state.catalogPending.delete(key); }
 }
 
 function parseRoute() {
@@ -317,7 +334,7 @@ async function renderCatalog(params, requestId) {
      </form><div id="catalog-results" aria-live="polite">${pageLoading('Заглядываем в каталог AniLibria…')}</div>`;
    const query = new URLSearchParams({ search: options.q, genre: options.genre, year: options.year, sort: options.sort, page: options.page });
   try {
-    const result = await request(`/data/catalog?${query}`);
+    const result = await loadCatalog(query);
     if (requestId !== state.routeId) return;
     remember(result.items);
     const pageSize = result.pageSize || 30;
@@ -379,7 +396,7 @@ async function renderWatch(alias, params, requestId) {
   teardownPlayer();
   main.innerHTML = pageLoading('Готовим следующую серию…');
   try {
-    const release = await loadRelease(alias);
+    const [release] = await Promise.all([loadRelease(alias), loadPlayerControls()]);
     if (requestId !== state.routeId) return;
     if (!release.episodes.some(episode => Object.keys(episode.sources).length)) {
       main.innerHTML = `${emptyState('Серии ещё не доступны', release.restriction ? 'Источник ограничил просмотр этого релиза. Подробности можно посмотреть на AniLibria.' : 'Мы нашли аниме, но доступных видеосерий у источника пока нет.', 'film', '', '')}<div class="section-head"><a class="button secondary" href="#/anime/${escapeHTML(alias)}">${icon('arrow-left')}К описанию аниме</a><a class="button primary" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Открыть AniLibria${icon('arrow-up-right')}</a></div>`;
@@ -508,6 +525,27 @@ async function selectEpisode(number, options = {}) {
 }
 
 let hlsDownload = null;
+let playerControlsDownload = null;
+
+function loadPlayerControls() {
+  if (typeof watchMarkup === 'function') return Promise.resolve();
+  if (playerControlsDownload) return playerControlsDownload;
+  playerControlsDownload = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    const fail = () => {
+      clearTimeout(timer);
+      script.remove();
+      reject(new Error('Не удалось загрузить управление плеером. Проверь соединение и нажми «Попробовать ещё раз».'));
+    };
+    const timer = setTimeout(fail, 12_000);
+    script.src = PLAYER_SCRIPT_URL;
+    script.onload = () => { clearTimeout(timer); if (typeof watchMarkup === 'function') resolve(); else fail(); };
+    script.onerror = fail;
+    document.head.append(script);
+  }).finally(() => { playerControlsDownload = null; });
+  return playerControlsDownload;
+}
+
 function loadHls() {
   if (window.Hls) return Promise.resolve(window.Hls);
   if (hlsDownload) return hlsDownload;
@@ -720,6 +758,13 @@ async function routeChanged() {
   const requestId = ++state.routeId;
   const route = parseRoute();
   closeSearchSuggestions();
+  if (route.pathname.startsWith('/watch/')) {
+    // Warm independent resources while the account is being checked. Collection
+    // selection still waits below, so account and guest history cannot mix.
+    loadRelease(route.pathname.slice('/watch/'.length)).catch(() => {});
+    loadPlayerControls().catch(() => {});
+    loadHls().catch(() => {});
+  }
   if (!route.pathname.startsWith('/watch/')) cancelSleepTimer();
   if (state.account.initializing && /^\/(?:watch\/|favorites$|history$|account$)/.test(route.pathname)) {
     main.innerHTML = pageLoading('Открываем твою коллекцию…');
