@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru">
   <head>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-5a3R1I9iAMA7LU4+ZgzsWEWby008jR4vPuYfQ+u1iRg='; style-src 'self' 'sha256-mLz+CLFPEZ3TiKtujcAADz1kipoiBJpOTLs0S1h1JwI='; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' https://yoru-api.vercel.app blob:; connect-src 'self' https://yoru-api.vercel.app; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-5a3R1I9iAMA7LU4+ZgzsWEWby008jR4vPuYfQ+u1iRg='; style-src 'self' 'sha256-WpMNgRHDcj+HBdYfJf7FLNxgcSpwbwbusyKX7qWxSE0='; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' https://yoru-api.vercel.app blob:; connect-src 'self' https://yoru-api.vercel.app; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -63,6 +63,25 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
 @media(max-width:760px) and (orientation:landscape),(max-width:1000px) and (max-height:600px) and (pointer:coarse){.hero{height:440px}.hero-image{height:100%;object-position:75% 35%}.hero-content{padding-top:40px;max-width:470px}.hero::before{background:linear-gradient(90deg,#1b1824f5,#1b1824d0 40%,#1b182410 85%)}.hero-description{max-width:350px}.mobile-nav{height:62px}.mobile-nav a{min-height:48px}.account-dialog[open]{grid-template-columns:1fr}.auth-art{display:none}.player-frame:fullscreen .player-controls{padding-bottom:9px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .voice-label{display:flex;align-items:center;gap:9px;min-width:0;font-size:12px;color:var(--muted)}.voice-label>svg{width:18px;height:18px;flex-shrink:0;color:#cfbadf}.voice-select{max-width:230px;width:100%;text-overflow:ellipsis}.voice-status{font-size:12px;color:var(--muted);line-height:1.65;padding:12px 5px 0;min-height:32px}.voice-status button{color:var(--accent);text-decoration:underline;text-underline-offset:3px}.voice-select option:disabled{color:#897e96}.player-toolbar .quality-label{flex-shrink:0}.player-toolbar .voice-label{flex:1}.voice-select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}@media(max-width:760px){.voice-label>span{display:none}.voice-label{gap:8px}.voice-select{max-width:100%;font-size:13px;padding:9px 8px;min-height:44px}.voice-status{font-size:11px;line-height:1.7;padding-top:10px}.voice-status button{min-height:32px}.player-toolbar .quality-label{margin-left:0}}@media(max-width:380px){.voice-label>svg{display:none}}
+.player-subtitles{position:relative;display:grid;place-items:center;flex-shrink:0}.player-subtitles>button svg{width:23px;height:23px}.subtitle-menu{position:absolute;right:0;bottom:calc(100% + 9px);z-index:12;width:min(270px,calc(100vw - 24px));padding:13px;background:#211a2b;border:1px solid #c3acf84a;border-radius:13px;box-shadow:0 12px 35px #0009}.subtitle-menu[hidden]{display:none}.subtitle-menu label{display:grid;gap:7px;color:#c9b6d8;font-size:12px}.subtitle-menu select{width:100%;min-width:0;min-height:40px;padding:7px 10px;border:1px solid #c3acf833;border-radius:8px;background:#30243d;color:#eee2f7;font-size:13px}.subtitle-menu select:disabled{color:#a79ab2}.subtitle-upload{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:40px;margin-top:8px;border-radius:8px;background:#c3acf814;color:#e1d0f0;font-size:12px}.subtitle-upload:hover{background:#c3acf82a}.subtitle-upload svg{width:17px;height:17px}.player-frame.controls-hidden:focus-within .player-controls{opacity:0;pointer-events:none;transform:translateY(6px)}.player-frame.controls-hidden:focus-within .player-topline{opacity:0;pointer-events:none}
+@media(max-width:1100px){.player-controls .player-skip{display:none!important}.player-volume input{display:none}.player-time{font-size:10px;margin-left:3px}.player-speed select{max-width:53px}}
+
+:root{--holiday-gold:#e5c879;--holiday-green:#87c8a1;--holiday-berry:#ce8a9d}
+body{background:radial-gradient(ellipse at 10% 2%,#2865421c,transparent 37%),radial-gradient(ellipse at 80% 0,#6a47871a,transparent 42%),var(--bg)}
+.brand-mark{filter:drop-shadow(0 0 8px #e5c87935)}
+.home-intro-note{display:flex;align-items:center;gap:9px;padding:7px 13px;border:1px solid #e5c87936;border-radius:999px;background:linear-gradient(110deg,#b49a3614,#39724c18);color:#d8c99f}
+.home-intro-note::before{content:'❄';font-size:15px;color:var(--holiday-gold);line-height:1}
+.hero{border-color:#e5c87935;box-shadow:0 20px 70px #0002,0 0 34px #e5c8790b}
+.hero::after{pointer-events:none;background-image:radial-gradient(circle,#fff9 1px,transparent 1.7px),radial-gradient(circle,#f5d995b5 1px,transparent 1.8px),radial-gradient(circle,#dcecff9c 1.2px,transparent 2px);background-size:113px 113px,167px 167px,239px 239px;background-position:12px -24px,51px 18px,92px -61px;animation:yoru-snowfall 24s linear infinite}
+.hero-pick{border-color:#e5c87972;background:#e5c8791a;color:#f0d995}
+.hero .rating{color:var(--holiday-gold)}
+.hero-bottom .hero-counter i{background:linear-gradient(90deg,var(--holiday-green),var(--holiday-gold));box-shadow:0 0 12px #e5c87955}
+.evening-card{border-color:#87c8a12c;background:radial-gradient(ellipse at 0 0,#28654235,transparent 65%),#1b1822}
+.evening-symbol{border-color:#e5c87942;background:#e5c8790c;color:var(--holiday-gold)}
+.site-footer{border-image:linear-gradient(90deg,#87c8a140,#e5c8794d,#ce8a9d22) 1}
+@keyframes yoru-snowfall{to{background-position:12px 89px,51px 185px,92px 179px}}
+@media(max-width:760px){.home-intro-note{font-size:11px;padding:6px 10px;gap:6px}}
+@media(prefers-reduced-motion:reduce){.hero::after{animation:none}}
 </style>
   </head>
   <body>
@@ -106,7 +125,7 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
         <button class="profile-button" id="profile-button" type="button" data-action="account" aria-label="Войти в аккаунт" title="Войти в аккаунт" disabled data-startup-control><span data-icon="user"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></span></button>
       </header>
       <div id="startup-loading" class="startup-notice" role="status"><span>Подключаем кинотеатр…</span><a href="?reload=1">Открыть заново</a></div>
-      <main id="main" tabindex="-1"><div class="home-intro"><div><p class="eyebrow">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p><h2>Оставь день за кадром<span class="accent">.</span></h2></div><span class="home-intro-note">Устраивайся поудобнее</span></div><section class="hero" aria-labelledby="hero-title">
+      <main id="main" tabindex="-1"><div class="home-intro"><div><p class="eyebrow">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p><h2>Оставь день за кадром<span class="accent">.</span></h2></div><span class="home-intro-note">Зимние вечера — для аниме</span></div><section class="hero" aria-labelledby="hero-title">
         <picture><source media="(max-width: 760px)" srcset="/assets/frieren-mobile.webp"><img class="hero-image" src="/assets/frieren-hero.webp" alt="Фрирен под синим небом" width="1920" height="1080" fetchpriority="high"></picture>
         <div class="hero-voice">AniLibria<span class="online-dot"></span></div>
         <div class="hero-content"><p class="eyebrow"><span class="hero-pick">ВЫБОР YORU</span>ИСТОРИЯ, КОТОРАЯ ОСТАНЕТСЯ С ТОБОЙ</p>
@@ -166,6 +185,6 @@ dialog{border:1px solid #e0ccff21;color:var(--text);background:#1c1924;padding:0
   }, true);
 })();
 </script>
-    <script src="/application.js?v=b8ab0b55a5149dca" async></script>
+    <script src="/application.js?v=a50ba8f10178f24f" async></script>
   </body>
 </html>
