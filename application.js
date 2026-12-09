@@ -1,5 +1,5 @@
 'use strict';
-const PLAYER_SCRIPT_URL = '/player.js?v=a0e0a4cb69a8cfb8';
+const PLAYER_SCRIPT_URL = '/player.js?v=24a99809f1ed957c';
 ;
 'use strict';
 
@@ -203,7 +203,7 @@ function isFavorite(alias) {
 }
 
 function summary(release) {
-  const { episodes, members, restriction, stale, ...item } = release;
+  const { episodes, members, restriction, stale, voiceContext, voiceContextExpiresAt, ...item } = release;
   return item;
 }
 
@@ -242,6 +242,7 @@ async function request(url, { timeout = 20_000, attempts = 2, signal } = {}) {
       const data = await response.json().catch(() => null);
       if (!response.ok || !data) {
         const error = new Error(data?.error || 'Сервер не передал данные. Попробуй открыть страницу ещё раз.');
+        error.status = response.status;
         error.retryable = response.status >= 500 || !data;
         throw error;
       }
@@ -281,6 +282,24 @@ async function loadCatalog(query) {
   });
   state.catalogPending.set(key, pending);
   try { return await pending; } finally { state.catalogPending.delete(key); }
+}
+
+async function requestVoice(player, route, options) {
+  const renew = async () => {
+    player.voiceContextRefresh ||= loadRelease(player.release.alias, true).then(release => {
+      player.release.voiceContext = release.voiceContext;
+      player.release.voiceContextExpiresAt = release.voiceContextExpiresAt;
+    }).finally(() => { player.voiceContextRefresh = null; });
+    await player.voiceContextRefresh;
+  };
+  if (player.release.voiceContext && player.release.voiceContextExpiresAt <= Date.now() + 5000) await renew();
+  const url = () => route + (player.release.voiceContext ? `${route.includes('?') ? '&' : '?'}context=${encodeURIComponent(player.release.voiceContext)}` : '');
+  try { return await request(url(), options); }
+  catch (error) {
+    if (error.status !== 409 || !player.release.voiceContext || options?.signal?.aborted) throw error;
+    await renew();
+    return request(url(), options);
+  }
 }
 
 function parseRoute() {
@@ -600,7 +619,7 @@ async function selectEpisode(number, options = {}) {
   if (options.defer) return;
   if (provider !== 'anilibria') {
     try {
-      const resolved = await request(`/data/voices/${encodeURIComponent(player.release.alias)}/${provider}/${base.number}`, { timeout: 25_000, attempts: 2, signal: player.episodeRequest.signal });
+      const resolved = await requestVoice(player, `/data/voices/${encodeURIComponent(player.release.alias)}/${provider}/${base.number}`, { timeout: 25_000, attempts: 2, signal: player.episodeRequest.signal });
       if (state.player !== player || selection !== player.selection) return;
       player.episode.sources = resolved.sources;
       player.sourceUrl = resolved.sourceUrl;
@@ -1099,7 +1118,7 @@ async function boot() {
   updateFavoriteButtons();
   const hour = new Date().getHours();
   $('#greeting').textContent = hour >= 5 && hour < 12 ? 'Доброе утро. Хорошая история уже ждёт' : hour >= 12 && hour < 18 ? 'Немного времени для любимых историй' : 'Хороший вечер начинается здесь';
-  state.account.initializing = request('/account/me', { timeout: 4_000 })
+  state.account.initializing = request('/account/me', { timeout: 4_000, attempts: 1 })
     .then(setAccount)
     .catch(() => { setAccount({ user: null }); toast('Аккаунт пока недоступен. Можно смотреть как гость и войти позже.'); })
     .finally(() => { state.account.initializing = null; });
