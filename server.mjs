@@ -47,11 +47,11 @@ function acceptsGzip(req) {
   });
 }
 
-function json(res, status, data, req) {
+function json(res, status, data, req, options = {}) {
   const body = JSON.stringify(data);
   const compress = req && body.length > 1024 && acceptsGzip(req);
   if (req) appendVary(res, 'Accept-Encoding');
-  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
+  res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...(serverless && options.vercelCache ? { 'Vercel-CDN-Cache-Control': options.vercelCache } : {}), ...(compress ? { 'Content-Encoding': 'gzip' } : {}) });
   res.end(compress ? gzipSync(body) : body);
 }
 
@@ -151,8 +151,9 @@ export async function handleRequest(req, res) {
     if (url.pathname.startsWith('/data/release/')) {
       const alias = decodeURIComponent(url.pathname.slice('/data/release/'.length));
       if (/^(?:anidub|animevost)-/.test(alias)) return json(res, 410, { error: 'Эта озвучка больше не доступна в YORU. Найди аниме в каталоге AniLibria.' });
-      const release = await getRelease(alias, { refresh: url.searchParams.get('refresh') === '1' });
-      return json(res, 200, forClient(release), req);
+      const refresh = url.searchParams.get('refresh') === '1';
+      const release = await getRelease(alias, { refresh });
+      return json(res, 200, forClient(release), req, { vercelCache: refresh ? '' : 'public, s-maxage=120, stale-while-revalidate=600, stale-if-error=600' });
     }
 
     if (url.pathname.startsWith('/media/')) {
