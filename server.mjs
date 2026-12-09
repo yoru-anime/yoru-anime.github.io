@@ -12,6 +12,7 @@ import { createMediaRelay, normalizeByteRange } from './lib/media.mjs';
 import { createAdmission } from './lib/admission.mjs';
 import { readTextLimited } from './lib/response-body.mjs';
 import { getVoiceOptions, getVoiceEpisode, VOICES } from './lib/voices.mjs';
+import { getCatalogVoices } from './lib/catalog-voices.mjs';
 import { createVoiceContext } from './lib/voice-context.mjs';
 import { createAccounts, AccountError } from './lib/accounts.mjs';
 import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
@@ -109,7 +110,7 @@ export async function handleRequest(req, res) {
     if (access) return json(res, access.status, { error: access.error }, req);
     if (url.pathname === '/health' && ['GET', 'HEAD'].includes(req.method)) return json(res, 200, { ok: true, service: 'yoru', source: 'public HTML', externalApi: false, https: true, ...(!hosted && !req.publicTunnel ? { localUrl: LOCAL_URL, vpnUrls: VPN_URLS } : {}) });
     if (url.pathname.startsWith('/data/') && ['GET', 'HEAD'].includes(req.method)) {
-      await accounts.limitPublicData(req, { voices: url.pathname.startsWith('/data/voices/') });
+      await accounts.limitPublicData(req, { voices: url.pathname.startsWith('/data/voices/'), catalogVoices: url.pathname === '/data/catalog-voices' });
     }
     if (await accounts.handle(req, res, url.pathname, json)) return;
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' });
@@ -132,8 +133,12 @@ export async function handleRequest(req, res) {
 
     if (url.pathname === '/data/catalog') {
       const options = Object.fromEntries(url.searchParams);
-      if (options.provider && options.provider !== 'anilibria') return json(res, 400, { error: 'Каталог YORU использует AniLibria. Другие озвучки выбираются в плеере.' });
+      if (options.provider && !Object.hasOwn(VOICES, options.provider)) throw new SourceError('Неизвестная студия озвучки.', 400);
       return json(res, 200, await getCatalog(options), req);
+    }
+
+    if (url.pathname === '/data/catalog-voices') {
+      return json(res, 200, await getCatalogVoices(url.searchParams), req);
     }
 
     const voiceRoute = url.pathname.match(/^\/data\/voices\/([a-z0-9][a-z0-9-]{0,179})(?:\/([a-z]+)\/(\d+(?:\.\d+)?))?$/i);

@@ -39,6 +39,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const STORAGE = 'yoru.library.v1';
 const SETTINGS = 'yoru.settings.v1';
+const CATALOG_VOICE_LABELS = { anilibria: 'AniLibria', dreamcast: 'Dream Cast', anidub: 'AniDUB' };
 const main = $('#main');
 const detailDialog = $('#detail-dialog');
 const aboutDialog = $('#about-dialog');
@@ -57,6 +58,11 @@ const state = {
   releasePending: new Map(),
   catalogs: new Map(),
   catalogPending: new Map(),
+  catalogVoiceStatuses: new Map(),
+  catalogVoiceController: null,
+  catalogSession: null,
+  catalogSelections: new Map(),
+  detailVoiceController: null,
   routeId: 0,
   detailId: 0,
   view: '',
@@ -233,11 +239,42 @@ function emptyState(title, text, symbol = 'search', action = 'catalog', button =
   return `<div class="empty-state"><span class="empty-icon">${icon(symbol)}</span><h2>${escapeHTML(title)}</h2><p>${escapeHTML(text)}</p>${action ? `<button class="button primary" type="button" data-action="${action}">${escapeHTML(button)}${icon('arrow-right')}</button>` : ''}</div>`;
 }
 
-function animeCard(item) {
+function catalogVoiceState(alias, provider, at = state.catalogSession?.startedAt || Date.now()) {
+  if (provider === 'anilibria') return 'available';
+  const cached = state.catalogVoiceStatuses.get(alias)?.[provider];
+  return cached && cached.expiresAt > at ? cached.status : 'pending';
+}
+
+function cacheCatalogVoice(alias, provider, result) {
+  const voice = result.voices?.find(item => item.provider === provider && item.episodes.length);
+  const reason = result.unavailable?.find(item => item.provider === provider)?.reason;
+  const status = voice ? 'available' : reason === 'unreachable' ? 'unreachable' : 'unavailable';
+  const ttl = status === 'available' ? 10 * 60_000 : status === 'unavailable' ? 2 * 60_000 : 15_000;
+  const cached = state.catalogVoiceStatuses.get(alias) || {};
+  cached[provider] = { status, voice, expiresAt: Date.now() + ttl };
+  state.catalogVoiceStatuses.delete(alias);
+  state.catalogVoiceStatuses.set(alias, cached);
+  while (state.catalogVoiceStatuses.size > 400) state.catalogVoiceStatuses.delete(state.catalogVoiceStatuses.keys().next().value);
+}
+
+function voiceStatusSuffix(status) {
+  return status === 'pending' ? ' · проверяем…' : status === 'unavailable' ? ' · не найдена' : status === 'unreachable' ? ' · нет ответа' : '';
+}
+
+function catalogVoicePicker(item) {
+  const preferred = state.catalogSelections.get(item.alias) || state.catalogSession?.options.provider || state.settings.voice;
+  const selected = Object.hasOwn(CATALOG_VOICE_LABELS, preferred) && catalogVoiceState(item.alias, preferred) === 'available' ? preferred : 'anilibria';
+  return `<div class="card-voice-picker"><label><span>Озвучка</span><select class="catalog-voice-select" data-alias="${escapeHTML(item.alias)}" aria-label="Озвучка для ${escapeHTML(item.name)}">${Object.entries(CATALOG_VOICE_LABELS).map(([provider, label]) => {
+    const status = catalogVoiceState(item.alias, provider);
+    return `<option value="${provider}"${provider === selected ? ' selected' : ''}${status !== 'available' ? ' disabled' : ''}>${label}${voiceStatusSuffix(status)}</option>`;
+  }).join('')}</select></label><button class="catalog-watch" type="button" data-action="catalog-watch" data-alias="${escapeHTML(item.alias)}" aria-label="Смотреть: ${escapeHTML(item.name)}" title="Смотреть в выбранной озвучке">${icon('play')}</button></div>`;
+}
+
+function animeCard(item, { catalog = false } = {}) {
   const alias = escapeHTML(item.alias);
   const saved = isFavorite(item.alias);
   const legacy = /^(?:anidub|animevost)-/.test(item.alias);
-  return `<article class="anime-card">
+  return `<article class="anime-card"${catalog ? ` data-alias="${alias}"` : ''}>
     <button type="button" class="poster-button" data-action="${legacy ? 'find-anime' : 'details'}" data-alias="${alias}" aria-label="Подробнее: ${escapeHTML(item.name)}">
       <img src="${escapeHTML(legacy ? '/assets/favicon.svg' : item.poster || '/assets/favicon.svg')}" alt="${escapeHTML(item.name)}" loading="lazy" decoding="async" width="350" height="500">
       ${item.rating ? `<span class="card-rating">${icon('star')}${Number(item.rating).toFixed(1)}</span>` : ''}
@@ -247,7 +284,7 @@ function animeCard(item) {
     </button>
     <button class="card-bookmark${saved ? ' saved' : ''}" type="button" data-action="favorite" data-alias="${alias}" aria-pressed="${saved}" aria-label="${saved ? 'Убрать из избранного' : 'Добавить в избранное'}" title="${saved ? 'Убрать из избранного' : 'Добавить в избранное'}">${icon('bookmark')}</button>
     <button class="card-name" type="button" data-action="${legacy ? 'find-anime' : 'details'}" data-alias="${alias}">${escapeHTML(item.name)}</button>
-    <p class="card-info"><span>${escapeHTML(item.year || '')}</span><i></i><span class="card-genre">${escapeHTML(item.genres?.[0] || item.type)}</span></p>${legacy ? '<p class="card-voice">Найти в AniLibria</p>' : ''}
+     <p class="card-info"><span>${escapeHTML(item.year || '')}</span><i></i><span class="card-genre">${escapeHTML(item.genres?.[0] || item.type)}</span></p>${catalog ? catalogVoicePicker(item) : legacy ? '<p class="card-voice">Найти в AniLibria</p>' : ''}
   </article>`;
 }
 
@@ -341,19 +378,22 @@ function catalogRoute(options) {
 async function renderCatalog(params, requestId) {
   state.view = 'catalog';
   setNav('catalog');
-   const options = { q: params.get('q') || '', genre: params.get('genre') || '', year: params.get('year') || '', sort: params.get('sort') || 'FRESH_AT_DESC', page: params.get('page') || '1' };
+  state.catalogVoiceController?.abort();
+  state.catalogSession = null;
+  const options = { q: params.get('q') || '', genre: params.get('genre') || '', year: params.get('year') || '', sort: params.get('sort') || 'FRESH_AT_DESC', page: params.get('page') || '1', provider: Object.hasOwn(CATALOG_VOICE_LABELS, params.get('provider')) ? params.get('provider') : '' };
   $('#global-search').value = options.q;
   document.title = `${options.q ? `Поиск: ${options.q}` : 'Каталог аниме'} — YORU`;
   const genres = state.home?.references?.genres || [];
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: currentYear - 1979 }, (_, index) => currentYear - index);
-   main.innerHTML = `<div class="page-heading"><div><p class="eyebrow">КАТАЛОГ ANILIBRIA</p><h1>${options.q ? `Ищем «${escapeHTML(options.q)}»` : 'Найди свою историю'}<span class="accent">.</span></h1><p>Знакомая классика и новые открытия — в любимой озвучке.</p></div></div>
+   main.innerHTML = `<div class="page-heading"><div><p class="eyebrow">КАТАЛОГ YORU</p><h1>${options.q ? `Ищем «${escapeHTML(options.q)}»` : 'Найди свою историю'}<span class="accent">.</span></h1><p>Знакомая классика и новые открытия — в любимой озвучке.</p></div></div>
     <form class="filter-panel" id="catalog-filters">
+      <label>Озвучка<select name="provider" aria-label="Озвучка в каталоге"><option value="">Все озвучки</option>${Object.entries(CATALOG_VOICE_LABELS).map(([provider, label]) => `<option value="${provider}"${options.provider === provider ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
       <label>Жанр<select name="genre" aria-label="Жанр"><option value="">Любой жанр</option>${genres.map(genre => `<option value="${escapeHTML(genre.value)}"${options.genre === String(genre.value) ? ' selected' : ''}>${escapeHTML(genre.title)}</option>`).join('')}</select></label>
       <label>Год<select name="year" aria-label="Год выхода"><option value="">Любой год</option>${years.map(year => `<option value="${year}"${options.year === String(year) ? ' selected' : ''}>${year}</option>`).join('')}</select></label>
       <label class="filter-sort">Показывать<select name="sort" aria-label="Сортировка"><option value="FRESH_AT_DESC"${options.sort === 'FRESH_AT_DESC' ? ' selected' : ''}>Недавно обновлённые</option><option value="RATING_DESC"${options.sort === 'RATING_DESC' ? ' selected' : ''}>По рейтингу AniLibria</option><option value="YEAR_DESC"${options.sort === 'YEAR_DESC' ? ' selected' : ''}>Сначала новые</option><option value="YEAR_ASC"${options.sort === 'YEAR_ASC' ? ' selected' : ''}>Сначала классика</option></select></label>
-      ${options.q || options.genre || options.year || options.sort !== 'FRESH_AT_DESC' ? '<button class="filter-reset" type="button" data-action="catalog">Сбросить</button>' : ''}
-     </form><div id="catalog-results" aria-live="polite">${pageLoading('Заглядываем в каталог AniLibria…')}</div>`;
+      ${options.q || options.genre || options.year || options.provider || options.sort !== 'FRESH_AT_DESC' ? '<button class="filter-reset" type="button" data-action="catalog">Сбросить</button>' : ''}
+     </form><div id="catalog-results" aria-live="polite">${pageLoading('Заглядываем в каталог…')}</div>`;
    const query = new URLSearchParams({ search: options.q, genre: options.genre, year: options.year, sort: options.sort, page: options.page });
   try {
     const result = await loadCatalog(query);
@@ -363,18 +403,96 @@ async function renderCatalog(params, requestId) {
     const pages = result.pages || Math.max(1, Math.ceil(result.total / pageSize));
     const page = Number(options.page) || 1;
     const heading = `${result.total.toLocaleString('ru-RU')} аниме`;
-    $('#catalog-results').innerHTML = `${result.stale ? '<div class="source-notice">Источник сейчас недоступен. Показываем сохранённый каталог.</div>' : ''}<p class="result-count">Нашлось <strong>${heading}</strong><span>·</span><span>Русская озвучка AniLibria</span></p>${result.items.length ? `<div class="anime-grid">${result.items.map(animeCard).join('')}</div>${pages > 1 ? `<nav class="pagination" aria-label="Страницы каталога"><button class="button secondary" type="button" data-action="catalog-page" data-page="${page - 1}"${page <= 1 ? ' disabled' : ''}>${icon('chevron-left')}Назад</button><span>${page} из ${pages}</span><button class="button secondary" type="button" data-action="catalog-page" data-page="${page + 1}"${page >= pages ? ' disabled' : ''}>Дальше${icon('chevron-right')}</button></nav>` : ''}` : emptyState('Пока не нашлось', 'Попробуй другое название, русский или английский вариант, или убери фильтры.', 'search', 'catalog', 'Сбросить поиск')}`;
+    // Cache expiry applies when entering a page. Results stay settled while
+    // slower batches finish, so earlier outages never become endless spinners.
+    const session = state.catalogSession = { items: result.items, options, startedAt: Date.now(), controller: new AbortController() };
+    state.catalogVoiceController = session.controller;
+    $('#catalog-results').innerHTML = `${result.stale ? '<div class="source-notice">Источник сейчас недоступен. Показываем сохранённый каталог.</div>' : ''}<p class="result-count">Нашлось <strong>${heading}</strong><span>·</span><span>AniLibria · Dream Cast · AniDUB</span></p>${result.items.length ? `<div id="catalog-voice-status" class="catalog-voice-status" role="status"></div><div class="anime-grid">${result.items.map(item => animeCard(item, { catalog: true })).join('')}</div><p id="catalog-voice-empty" class="source-notice" hidden>На этой странице выбранная озвучка не найдена. Попробуй следующую страницу, поиск по названию или другую студию.</p>${pages > 1 ? `<nav class="pagination" aria-label="Страницы каталога"><button class="button secondary" type="button" data-action="catalog-page" data-page="${page - 1}"${page <= 1 ? ' disabled' : ''}>${icon('chevron-left')}Назад</button><span>${page} из ${pages}</span><button class="button secondary" type="button" data-action="catalog-page" data-page="${page + 1}"${page >= pages ? ' disabled' : ''}>Дальше${icon('chevron-right')}</button></nav>` : ''}` : emptyState('Пока не нашлось', 'Попробуй другое название, русский или английский вариант, или убери фильтры.', 'search', 'catalog', 'Сбросить поиск')}`;
+    if (result.items.length) { paintCatalogVoices(session); checkCatalogVoices(session); }
   } catch (error) {
     if (requestId === state.routeId) $('#catalog-results').innerHTML = emptyState('Каталог немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз');
   }
+}
+
+function paintCatalogVoices(session) {
+  if (state.catalogSession !== session || session.controller.signal.aborted) return;
+  const provider = session.options.provider;
+  let pending = 0, matched = 0, failed = 0;
+  for (const card of $$('#catalog-results .anime-card')) {
+    const alias = card.dataset.alias;
+    const status = provider ? catalogVoiceState(alias, provider) : 'available';
+    card.hidden = Boolean(provider && status === 'unavailable');
+    card.classList.toggle('voice-pending', Boolean(provider && status === 'pending'));
+    const select = $('.catalog-voice-select', card);
+    for (const option of select.options) {
+      const value = catalogVoiceState(alias, option.value);
+      option.disabled = value !== 'available';
+      option.textContent = CATALOG_VOICE_LABELS[option.value] + voiceStatusSuffix(value);
+    }
+    const preferred = state.catalogSelections.get(alias) || provider || state.settings.voice;
+    if (Object.hasOwn(CATALOG_VOICE_LABELS, preferred) && catalogVoiceState(alias, preferred) === 'available') select.value = preferred;
+    else if (select.selectedOptions[0]?.disabled) select.value = 'anilibria';
+    const button = $('.catalog-watch', card);
+    button.disabled = Boolean(provider && status !== 'available');
+    button.title = `Смотреть · ${CATALOG_VOICE_LABELS[select.value]}`;
+    if (status === 'available') matched++;
+    const checks = provider ? [provider] : ['dreamcast', 'anidub'];
+    if (checks.some(value => catalogVoiceState(alias, value) === 'pending')) pending++;
+    if (checks.some(value => catalogVoiceState(alias, value) === 'unreachable')) failed++;
+  }
+  const status = $('#catalog-voice-status');
+  status.textContent = provider ? `${CATALOG_VOICE_LABELS[provider]}: найдено ${matched} на этой странице.` : 'Озвучки проверяются для аниме на этой странице.';
+  if (pending) status.append(` Проверяем ещё: ${pending}.`);
+  if (failed) {
+    status.append(' Часть источников не ответила. ');
+    const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.action = 'retry-catalog-voices'; retry.textContent = 'Повторить проверку'; status.append(retry);
+  }
+  $('#catalog-voice-empty').hidden = !provider || Boolean(matched || pending || failed);
+}
+
+async function checkCatalogVoices(session) {
+  const { items, options, controller } = session;
+  const current = () => state.catalogSession === session && !controller.signal.aborted;
+  await Promise.allSettled(['dreamcast', 'anidub'].map(async provider => {
+    const unchecked = items.filter(item => catalogVoiceState(item.alias, provider) === 'pending');
+    for (let offset = 0; offset < unchecked.length && current(); offset += 4) {
+      const batch = unchecked.slice(offset, offset + 4);
+      const query = new URLSearchParams({ search: options.q, genre: options.genre, year: options.year, sort: options.sort, page: options.page, provider });
+      batch.forEach(item => query.append('alias', item.alias));
+      try {
+        const result = await request(`/data/catalog-voices?${query}`, { timeout: 48_000, attempts: 1, signal: controller.signal });
+        if (!current()) return;
+        for (const item of batch) cacheCatalogVoice(item.alias, provider, result.items?.find(value => value.alias === item.alias) || { unavailable: [{ provider, reason: 'unreachable' }] });
+      } catch {
+        if (!current()) return;
+        for (const item of batch) cacheCatalogVoice(item.alias, provider, { unavailable: [{ provider, reason: 'unreachable' }] });
+      }
+      paintCatalogVoices(session);
+    }
+  }));
 }
 
 function closeDetail() {
   navigate(state.detailReturn || '/');
 }
 
+function chosenCatalogVoice(alias) {
+  const selected = state.catalogSelections.get(alias) || state.catalogSession?.options.provider;
+  return Object.hasOwn(CATALOG_VOICE_LABELS, selected) ? selected : '';
+}
+
+function watchRoute(alias, episode, voice = chosenCatalogVoice(alias)) {
+  const params = new URLSearchParams();
+  if (episode) params.set('episode', episode);
+  if (Object.hasOwn(CATALOG_VOICE_LABELS, voice)) params.set('voice', voice);
+  return `/watch/${alias}${params.size ? `?${params}` : ''}`;
+}
+
 async function openDetail(alias) {
   const requestId = ++state.detailId;
+  state.detailVoiceController?.abort();
+  const requestedVoice = parseRoute().params.get('voice');
+  if (Object.hasOwn(CATALOG_VOICE_LABELS, requestedVoice)) state.catalogSelections.set(alias, requestedVoice);
   detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${pageLoading()}`;
   if (!detailDialog.open) detailDialog.showModal();
   syncDialogBody();
@@ -386,11 +504,52 @@ async function openDetail(alias) {
     detailDialog.setAttribute('aria-label', release.name);
     detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button><div class="detail-hero"><div class="detail-layout"><img class="detail-poster" src="${escapeHTML(release.poster)}" alt="${escapeHTML(release.name)}"><div class="detail-copy"><span class="eyebrow">${icon('headphones')}ОЗВУЧКА ANILIBRIA</span><h2>${escapeHTML(release.name)}</h2><p class="english-name">${escapeHTML(release.english)}</p><div class="detail-meta">${release.rating ? `<span class="rating">${icon('star')}${release.rating.toFixed(1)}</span>` : ''}<span>${escapeHTML(release.year)}</span><span>${escapeHTML(release.type)}</span><span>${escapeHTML(release.total)} серий</span><span>${escapeHTML(release.duration)} мин</span><span class="age-label">${escapeHTML(release.age)}</span></div><div class="detail-genres">${release.genres.map(genre => `<span>${escapeHTML(genre)}</span>`).join('')}</div><div class="detail-actions">${available ? `<button class="button primary" type="button" data-action="watch" data-alias="${escapeHTML(alias)}">${icon('play', 'fill-play')}${saved ? 'Продолжить' : 'Смотреть'}</button>` : ''}<button class="button secondary" type="button" data-action="favorite" data-alias="${escapeHTML(alias)}" aria-pressed="${isFavorite(alias)}">${icon(isFavorite(alias) ? 'check' : 'bookmark')}<span>${isFavorite(alias) ? 'В избранном' : 'В избранное'}</span></button></div></div></div><p class="detail-description">${escapeHTML(release.description)}</p>${release.members.length ? `<p class="detail-members"><strong>Знакомые голоса:</strong> ${release.members.map(escapeHTML).join(', ')}</p>` : ''}${release.stale ? '<p class="source-notice">Показываем сохранённые данные. Источник временно недоступен.</p>' : ''}</div><section class="detail-episodes"><div class="detail-episodes-heading"><h3>Устраивайся поудобнее</h3><span>${release.episodes.length} из ${escapeHTML(release.total)} серий</span></div>${available ? `<div class="episodes-grid">${release.episodes.map(episode => `<button class="episode-number${saved && saved.episode >= episode.number ? ' seen' : ''}" type="button" data-action="watch" data-alias="${escapeHTML(alias)}" data-episode="${escapeHTML(episode.number)}" title="${escapeHTML(episode.number)}. ${escapeHTML(episode.name)}"${!Object.keys(episode.sources).length ? ' disabled' : ''}>${escapeHTML(episode.number)}</button>`).join('')}</div>` : `<p class="source-notice">${release.restriction ? 'Просмотр этого релиза ограничен источником.' : 'Команда пока не опубликовала доступные для просмотра серии.'} Подробности — на странице AniLibria.</p>`}<a class="detail-source" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Страница на AniLibria${icon('arrow-up-right')}</a></section>`;
     document.title = `${release.name} — YORU`;
+    loadDetailVoices(release, requestId);
     $('.dialog-close', detailDialog)?.focus({ preventScroll: true });
   } catch (error) {
     if (requestId !== state.detailId || !detailDialog.open) return;
     detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${emptyState('История пока недоступна', error.message, 'refresh', 'retry-detail', 'Попробовать ещё раз')}`;
   }
+}
+
+async function loadDetailVoices(release, requestId) {
+  if (release.restriction) return;
+  const controller = state.detailVoiceController = new AbortController();
+  const startedAt = Date.now();
+  const statusFor = provider => catalogVoiceState(release.alias, provider, startedAt);
+  const current = () => requestId === state.detailId && detailDialog.open && !controller.signal.aborted;
+  const label = document.createElement('label'); label.className = 'detail-voice-picker';
+  label.innerHTML = `<span>Озвучка</span><select id="detail-voice-select" data-alias="${escapeHTML(release.alias)}" aria-label="Озвучка аниме"></select>`;
+  const status = document.createElement('p'); status.className = 'detail-voice-status'; status.setAttribute('role', 'status');
+  const actions = $('.detail-actions', detailDialog);
+  actions.before(label, status);
+  const select = $('select', label);
+  const paint = () => {
+    if (!current()) return;
+    const available = release.episodes.some(episodeAvailable);
+    const preferred = chosenCatalogVoice(release.alias) || state.settings.voice || 'anilibria';
+    select.innerHTML = Object.entries(CATALOG_VOICE_LABELS).map(([provider, name]) => {
+      const value = provider === 'anilibria' ? available ? 'available' : 'unavailable' : statusFor(provider);
+      return `<option value="${provider}"${provider === preferred ? ' selected' : ''}${value !== 'available' ? ' disabled' : ''}>${name}${voiceStatusSuffix(value)}</option>`;
+    }).join('');
+    const pending = ['dreamcast', 'anidub'].some(provider => statusFor(provider) === 'pending');
+    const failed = ['dreamcast', 'anidub'].some(provider => statusFor(provider) === 'unreachable');
+    status.textContent = pending ? 'Проверяем Dream Cast и AniDUB…' : failed ? 'Часть источников не ответила. Повтори проверку в плеере.' : 'Выбранная озвучка откроется в плеере.';
+    const eyebrow = $('.detail-copy .eyebrow', detailDialog);
+    eyebrow.innerHTML = `${icon('headphones')}ВЫБИРАЙ ОЗВУЧКУ`;
+  };
+  paint();
+  await Promise.allSettled(['dreamcast', 'anidub'].filter(provider => statusFor(provider) === 'pending').map(async provider => {
+    try {
+      const result = await requestVoice({ release }, `/data/voices/${encodeURIComponent(release.alias)}?provider=${provider}`, { timeout: 26_000, attempts: 1, signal: controller.signal });
+      if (!current()) return;
+      cacheCatalogVoice(release.alias, provider, result);
+    } catch {
+      if (!current()) return;
+      cacheCatalogVoice(release.alias, provider, { unavailable: [{ provider, reason: 'unreachable' }] });
+    }
+    paint();
+  }));
 }
 
 function syncDialogBody() {
@@ -412,7 +571,9 @@ async function renderWatch(alias, params, requestId) {
   setNav('');
   if (state.player?.release.alias === alias) {
     const episode = Number(params.get('episode')) || savedEpisode(state.player.release);
-    if (episode !== state.player.episode?.number) selectEpisode(episode);
+    const voice = params.get('voice');
+    const provider = Object.hasOwn(CATALOG_VOICE_LABELS, voice) ? voice : state.player.provider;
+    if (episode !== state.player.episode?.number || provider !== state.player.provider) selectEpisode(episode, { provider });
     return;
   }
   teardownPlayer();
@@ -433,7 +594,7 @@ async function renderWatch(alias, params, requestId) {
     bindPlayerEvents(video);
     bindCustomControls(state.player);
     decoratePlayer();
-    const savedVoice = state.library.history[alias]?.release.provider || state.settings.voice;
+    const savedVoice = params.get('voice') || state.library.history[alias]?.release.provider || state.settings.voice;
     const preferred = Object.hasOwn(VOICE_LABELS, savedVoice) ? savedVoice : 'anilibria';
     selectEpisode(Number(params.get('episode')) || savedEpisode(release), { provider: preferred, defer: preferred !== 'anilibria' });
     loadPlayerVoices(state.player, preferred);
@@ -823,6 +984,8 @@ async function routeChanged() {
   if (!state.home) return;
   const requestId = ++state.routeId;
   const route = parseRoute();
+  if (route.pathname !== '/catalog' && !route.pathname.startsWith('/anime/')) { state.catalogVoiceController?.abort(); state.catalogSession = null; }
+  if (!route.pathname.startsWith('/anime/')) state.detailVoiceController?.abort();
   closeSearchSuggestions();
   if (route.pathname.startsWith('/watch/')) {
     // Warm independent resources while the account is being checked. Collection
@@ -871,14 +1034,37 @@ document.addEventListener('click', async event => {
   if (!button || button.disabled) return;
   const alias = button.dataset.alias;
   switch (button.dataset.action) {
-    case 'details': navigate(`/anime/${alias}`); break;
+    case 'details': {
+      const provider = $('.catalog-voice-select', button.closest('.anime-card') || button)?.value || chosenCatalogVoice(alias);
+      navigate(`/anime/${alias}${provider ? `?voice=${provider}` : ''}`);
+      break;
+    }
     case 'find-anime': navigate(catalogRoute({ q: state.items.get(alias)?.name || '' })); break;
     case 'favorite': await state.account.initializing; toggleFavorite(alias); break;
     case 'catalog': navigate('/catalog'); break;
     case 'collection': navigate('/favorites'); break;
     case 'close-detail': closeDetail(); break;
     case 'retry-detail': openDetail(parseRoute().pathname.slice('/anime/'.length)); break;
-    case 'watch': navigate(`/watch/${alias}${button.dataset.episode ? `?episode=${button.dataset.episode}` : ''}`); break;
+    case 'watch': navigate(watchRoute(alias, button.dataset.episode, detailDialog.contains(button) ? $('#detail-voice-select', detailDialog)?.value || parseRoute().params.get('voice') || chosenCatalogVoice(alias) : '')); break;
+    case 'catalog-watch': {
+      const provider = $('.catalog-voice-select', button.closest('.anime-card')).value;
+      state.catalogSelections.set(alias, provider);
+      state.settings.voice = provider;
+      saveStorage(SETTINGS, state.settings);
+      navigate(watchRoute(alias, '', provider));
+      break;
+    }
+    case 'retry-catalog-voices': {
+      const session = state.catalogSession;
+      if (!session) break;
+      session.controller.abort();
+      session.controller = state.catalogVoiceController = new AbortController();
+      for (const item of session.items) for (const provider of ['dreamcast', 'anidub']) {
+        if (catalogVoiceState(item.alias, provider) === 'unreachable') delete state.catalogVoiceStatuses.get(item.alias)?.[provider];
+      }
+      paintCatalogVoices(session); checkCatalogVoices(session);
+      break;
+    }
     case 'home-genre': state.homeGenre = button.dataset.genre; { const position = window.scrollY; renderHome(); window.scrollTo({ top: position, behavior: 'instant' }); } break;
     case 'random': openDiscovery(); break;
     case 'about': aboutDialog.showModal(); syncDialogBody(); break;
@@ -949,10 +1135,21 @@ document.addEventListener('change', event => {
     state.player.voiceChanged = true;
     switchVoice(event.target.value);
   }
+  if (event.target.classList.contains('catalog-voice-select') || event.target.id === 'detail-voice-select') {
+    const provider = event.target.value;
+    if (Object.hasOwn(CATALOG_VOICE_LABELS, provider)) {
+      state.catalogSelections.set(event.target.dataset.alias, provider);
+      state.settings.voice = provider;
+      saveStorage(SETTINGS, state.settings);
+      toast(`${CATALOG_VOICE_LABELS[provider]} выбрана для просмотра`);
+    }
+  }
   if (event.target.closest('#catalog-filters')) {
     const form = $('#catalog-filters');
     const options = Object.fromEntries(new FormData(form));
     options.q = parseRoute().params.get('q') || '';
+    state.catalogSelections.clear();
+    if (options.provider) { state.settings.voice = options.provider; saveStorage(SETTINGS, state.settings); }
     navigate(catalogRoute(options));
   }
   if (event.target.id === 'quality-select' && state.player) {

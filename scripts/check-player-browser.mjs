@@ -27,8 +27,10 @@ try {
   await snapshot('v2-desktop-home.png');
   const allowed = (await context.request.get(`${base}/`)).headers()['content-security-policy'];
   assert.match(allowed, /frame-src 'none'/);
-  for (const provider of ['anidub', 'animevost']) {
+  for (const provider of ['unknown', 'animevost']) {
     assert.equal((await context.request.get(`${base}/data/catalog?provider=${provider}`)).status(), 400);
+  }
+  for (const provider of ['anidub', 'animevost']) {
     assert.equal((await context.request.get(`${base}/data/release/${provider}-old-title`)).status(), 410);
   }
   assert.equal((await context.request.get(`${base}/data/embed-status?alias=old&episode=1`)).status(), 404);

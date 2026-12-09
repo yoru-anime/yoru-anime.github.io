@@ -21,6 +21,8 @@
     "test:mobile-browser": "node scripts/check-mobile-browser.mjs",
     "test:player-browser": "node scripts/check-player-browser.mjs",
     "test:voices-browser": "node scripts/check-voices-browser.mjs",
+    "test:catalog-voices-browser": "node scripts/check-catalog-voices-browser.mjs",
+    "test:catalog-voices-live": "node scripts/check-catalog-voices-live.mjs",
     "test:pages-browser": "node scripts/check-pages-browser.mjs",
     "test:tunnel-video": "node scripts/check-tunnel-video.mjs"
   },

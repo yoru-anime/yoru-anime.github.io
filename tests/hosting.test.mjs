@@ -99,6 +99,10 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   assert.equal((await call('/data/voices/not-a-real-alias/studioband/1')).status, 410);
   assert.equal((await call('/data/voices/not-a-real-alias?provider=studioband')).status, 410);
   assert.equal((await call('/data/voices/not-a-real-alias?provider=unknown')).status, 400);
+  assert.equal((await call('/data/catalog-voices?provider=unknown&alias=valid')).status, 400);
+  assert.equal((await call('/data/catalog-voices?provider=dreamcast&alias=../private')).status, 400);
+  assert.equal((await call('/data/catalog-voices?provider=dreamcast&alias=valid', { headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await call('/data/catalog-voices?provider=dreamcast&alias=valid', { method: 'POST' })).status, 405);
   const context = createVoiceContext(Buffer.from(env.YORU_MEDIA_SECRET, 'hex')).issue({ alias: 'not-a-real-alias', restriction: true }).voiceContext;
   assert.equal((await call(`/data/voices/not-a-real-alias/dreamcast/1?context=${context}`)).status, 403, 'Signed restrictions must apply without fetching AniLibria');
   assert.equal((await call(`/data/voices/another-alias/dreamcast/1?context=${context}`)).status, 400);
@@ -112,6 +116,12 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   for (let index = 0; index < 31; index++) voicesResponse = await call('/data/voices/not-a-real-alias/dreamcast/not-an-episode', { headers: { 'x-real-ip': voicesAddress } });
   assert.equal(voicesResponse.status, 429);
   assert.ok(Number(voicesResponse.headers.get('retry-after')) >= 1 && Number(voicesResponse.headers.get('retry-after')) <= 60);
+  const catalogAddress = '198.51.100.82';
+  let catalogResponse;
+  for (let index = 0; index < 31; index++) catalogResponse = await call('/data/catalog-voices?provider=unknown&alias=valid', { headers: { 'x-real-ip': catalogAddress } });
+  assert.equal(catalogResponse.status, 429);
+  assert.ok(Number(catalogResponse.headers.get('retry-after')) >= 1 && Number(catalogResponse.headers.get('retry-after')) <= 60);
+  assert.equal((await call('/data/voices/not-a-real-alias?provider=unknown', { headers: { 'x-real-ip': catalogAddress } })).status, 400, 'Background catalog checks must not consume the playback discovery budget');
   const credentials = { username: 'HostedUser', password: 'Hosted test password 2026' };
   const registered = await call('/account/register', { body: credentials });
   assert.equal(registered.status, 201);

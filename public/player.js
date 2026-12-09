@@ -157,6 +157,12 @@ async function switchVoice(provider) {
   if (selected && state.player === player && player.provider === provider) {
     state.settings.voice = provider;
     saveStorage(SETTINGS, state.settings);
+    const route = parseRoute();
+    if (route.pathname === `/watch/${player.release.alias}`) {
+      route.params.set('voice', provider);
+      state.baseRoute = `${route.pathname}?${route.params}`;
+      history.replaceState(null, '', `#${state.baseRoute}`);
+    }
   }
 }
 
