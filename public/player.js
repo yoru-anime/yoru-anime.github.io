@@ -53,7 +53,7 @@ function watchMarkup(release) {
         </div>
       </div>
       <div class="player-toolbar"><label class="voice-label">${icon('headphones')}<span>Озвучка</span><select class="quality-select voice-select" id="voice-select" aria-label="Студия озвучки"><option value="anilibria">AniLibria</option></select></label><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
-      <p class="voice-status is-checking" id="voice-status" role="status">Ищем озвучки Студийной Банды, Dream Cast и AniDUB…</p>
+      <p class="voice-status is-checking" id="voice-status" role="status">Ищем озвучки Dream Cast и AniDUB…</p>
       <h1 class="player-title">${escapeHTML(release.name)}</h1><p class="episode-subtitle" id="episode-subtitle"></p>
       <div class="watch-actions">
         <button class="button secondary" type="button" data-action="previous-episode" id="previous-episode">${icon('chevron-left')}Предыдущая</button>
@@ -68,7 +68,7 @@ function watchMarkup(release) {
   </div>`;
 }
 
-const VOICE_LABELS = { anilibria: 'AniLibria', studioband: 'Студийная Банда', dreamcast: 'Dream Cast', anidub: 'AniDUB' };
+const VOICE_LABELS = { anilibria: 'AniLibria', dreamcast: 'Dream Cast', anidub: 'AniDUB' };
 
 function voiceEpisodes(player = state.player) {
   if (!player) return [];
@@ -123,7 +123,7 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
   await Promise.allSettled(providers.map(async provider => {
     let voice;
     try {
-      const result = await request(`/data/voices/${encodeURIComponent(player.release.alias)}?provider=${provider}`, { timeout: 26_000, attempts: 1, signal: controller.signal });
+      const result = await requestVoice(player, `/data/voices/${encodeURIComponent(player.release.alias)}?provider=${provider}`, { timeout: 26_000, attempts: 1, signal: controller.signal });
       if (!current()) return;
       voice = result.voices.find(item => item.provider === provider);
       player.voices.voices = player.voices.voices.filter(item => item.provider !== provider);

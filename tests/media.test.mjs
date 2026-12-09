@@ -71,19 +71,19 @@ test('new studios relay only expected video paths and AniDUB encryption keys', (
   const text = relay.rewritePlaylist(`#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="${key}"\nn_0.ts?expires=123`, master);
   const targets = [...text.matchAll(/\/media\/([A-Za-z0-9_.-]+)/g)].map(m => relay.unwrap(m[1]));
   assert.deepEqual(targets, [key, new URL('n_0.ts?expires=123', master).href]);
-  for (const url of ['https://play.dreamerscast.com/hls/fixture/init.mp4', 'https://thallium.cloud2.solodcdn.com/useruploads/fixture/seg.ts']) assert.ok(relay.wrap(url));
-  for (const url of ['https://play.dreamerscast.com/admin', 'https://player.ladonyvesna2005.info/vid.php?v=private', 'https://cdn2.anivids.link/admin', 'https://cloud2.solodcdn.com/private', 'https://cloud2.solodcdn.com.evil.example/useruploads/file']) assert.equal(relay.wrap(url), null);
+  assert.ok(relay.wrap('https://play.dreamerscast.com/hls/fixture/init.mp4'));
+  for (const url of ['https://play.dreamerscast.com/admin', 'https://player.ladonyvesna2005.info/vid.php?v=private', 'https://cdn2.anivids.link/admin', 'https://cloud2.solodcdn.com/useruploads/fixture/seg.ts', 'https://cloud2.solodcdn.com.evil.example/useruploads/file']) assert.equal(relay.wrap(url), null);
 });
 
 test('sets the appropriate media referer again after a CDN redirect', async () => {
-  const target = 'https://thallium.cloud2.solodcdn.com/useruploads/fixture/seg.ts';
+  const target = 'https://cdn2.anivids.link/vod1/s3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/fhd.mp4/n_0.ts';
   const referers = [];
   const response = await relay.fetchUpstream('https://play.dreamerscast.com/hls/fixture/seg.m4s', {}, async (url, options) => {
     referers.push(options.headers.Referer);
     return url === target ? new Response('video') : new Response(null, { status: 302, headers: { location: target } });
   });
   response.releaseUpstream();
-  assert.deepEqual(referers, ['https://dreamerscast.com/', 'https://kodikplayer.com/']);
+  assert.deepEqual(referers, ['https://dreamerscast.com/', 'https://player.ladonyvesna2005.info/']);
 });
 
 test('retries media connection failures and temporary statuses before streaming while retaining the signed identity and range', async () => {

@@ -55,16 +55,16 @@ async function scenario(run, options = {}) {
 try {
   await scenario(async page => {
     const slow = gate();
-    await page.route('**/data/voices/*?provider=studioband', async route => { await slow.ready; await route.fallback(); });
+    await page.route('**/data/voices/*?provider=anidub*', async route => { await slow.ready; await route.fallback(); });
     await page.goto(`${site}/#/watch/${release.alias}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => state.player?.voices?.voices.some(item => item.provider === 'dreamcast'));
     assert.equal(await page.locator('#voice-select option[value=dreamcast]').isEnabled(), true);
-    assert.equal(await page.locator('#voice-select option[value=anidub]').isEnabled(), true);
-    assert.equal(await page.locator('#voice-select option[value=studioband]').isDisabled(), true);
+    assert.equal(await page.locator('#voice-select option[value=anidub]').isDisabled(), true);
+    assert.equal(await page.locator('#voice-select option[value=studioband]').count(), 0);
     assert.equal(await page.locator('#voice-status').evaluate(element => element.classList.contains('is-checking')), true);
     slow.release();
     await page.waitForFunction(() => state.player.voices.pending.length === 0);
-    assert.equal(await page.locator('#voice-select option[value=studioband]').isEnabled(), true);
+    assert.equal(await page.locator('#voice-select option[value=anidub]').isEnabled(), true);
     check('Slow studio discovery does not delay the other studios or initial playback setup');
 
     let lookups = 0;
@@ -100,6 +100,41 @@ try {
     await page.locator('[data-action="retry-video"]').waitFor();
     assert.equal(refreshes, 1);
     check('An expired media URL refreshes once, preserves paused position and avoids a recovery loop');
+  });
+
+  await scenario(async page => {
+    const blocked = gate();
+    await page.route('**/account/me', async route => { await blocked.ready; await route.fulfill({ json: { user: { id: 'late-account', username: 'Late Account' }, library: { favorites: [], history: {} } } }); });
+    await page.goto(`${site}/#/watch/${release.alias}`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#anime-video').waitFor({ timeout: 7000 });
+    assert.equal(await page.evaluate(() => state.account.user), null);
+    assert.equal(await page.evaluate(() => state.account.initializing), null);
+    blocked.release();
+    await page.waitForFunction(() => state.player?.hls);
+    assert.equal(await page.evaluate(() => state.account.user), null);
+    assert.equal(await page.locator('#anime-video').count(), 1);
+    check('A stalled account lookup opens guest playback within four seconds and a late response cannot switch identities');
+  });
+
+  await scenario(async page => {
+    const stale = { ...release, voiceContext: 'expired-context', voiceContextExpiresAt: Date.now() - 1000 };
+    let refreshes = 0;
+    await page.route('**/data/release/*', route => {
+      const fresh = new URL(route.request().url()).searchParams.get('refresh') === '1';
+      if (fresh) refreshes++;
+      return route.fulfill({ json: fresh ? { ...release, voiceContext: 'renewed-context', voiceContextExpiresAt: Date.now() + 3600000 } : stale });
+    });
+    const contexts = [];
+    await page.route('**/data/voices/**', async route => {
+      contexts.push(new URL(route.request().url()).searchParams.get('context'));
+      await route.fallback();
+    });
+    await page.goto(`${site}/#/watch/${release.alias}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => state.player?.voices?.pending.length === 0);
+    assert.equal(refreshes, 1);
+    assert.deepEqual(contexts, ['renewed-context', 'renewed-context']);
+    assert.equal(await page.evaluate(() => summary(state.player.release).voiceContext), undefined);
+    check('Expired voice identity renews once for parallel studios and never enters saved account history');
   });
 
   await scenario(async (page, context) => {
@@ -163,7 +198,7 @@ try {
       orientationProbe.pending = new Promise(resolve => { orientationProbe.resolve = resolve; });
     });
     await page.locator('#fullscreen-toggle').click();
-    await page.waitForFunction(() => document.fullscreenElement);
+    await page.waitForFunction(() => document.fullscreenElement && orientationProbe.locks.length === 3);
     await page.evaluate(() => navigate('/'));
     await page.waitForFunction(() => !state.player && !document.fullscreenElement);
     const released = await page.evaluate(() => orientationProbe.unlocks);

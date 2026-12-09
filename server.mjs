@@ -11,7 +11,8 @@ import { ROOT, getCatalog, getRelease, SourceError } from './lib/source.mjs';
 import { createMediaRelay, normalizeByteRange } from './lib/media.mjs';
 import { createAdmission } from './lib/admission.mjs';
 import { readTextLimited } from './lib/response-body.mjs';
-import { getVoiceOptions, getVoiceEpisode } from './lib/voices.mjs';
+import { getVoiceOptions, getVoiceEpisode, VOICES } from './lib/voices.mjs';
+import { createVoiceContext } from './lib/voice-context.mjs';
 import { createAccounts, AccountError } from './lib/accounts.mjs';
 import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
 import { tunnelState, isTunnelRequest, clientAddress } from './lib/public-access.mjs';
@@ -27,7 +28,9 @@ const tls = hosted ? null : await getTLS();
 const deployment = await readDeployment();
 const frontendAccess = createFrontendAccess(deployment.siteOrigin);
 const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin, passwordJobs: hosted ? 1 : 2, databaseUrl: process.env.YORU_DATABASE_URL || '', initializeDatabase: !serverless });
-const media = createMediaRelay(process.env.YORU_MEDIA_SECRET ? Buffer.from(process.env.YORU_MEDIA_SECRET, 'hex') : randomBytes(32));
+const signingSecret = process.env.YORU_MEDIA_SECRET ? Buffer.from(process.env.YORU_MEDIA_SECRET, 'hex') : randomBytes(32);
+const media = createMediaRelay(signingSecret);
+const voiceContexts = createVoiceContext(signingSecret);
 const admission = createAdmission();
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
@@ -55,6 +58,7 @@ function json(res, status, data, req) {
 function forClient(release) {
   return {
     ...release,
+    ...voiceContexts.issue(release),
     episodes: release.episodes.map(episode => ({
       ...episode,
       sources: release.restriction ? {} : Object.fromEntries(Object.entries(episode.sources).map(([quality, url]) => [quality, media.wrap(url)]).filter(([, url]) => url)),
@@ -132,10 +136,14 @@ export async function handleRequest(req, res) {
       return json(res, 200, await getCatalog(options), req);
     }
 
-    const voiceRoute = url.pathname.match(/^\/data\/voices\/([a-z0-9][a-z0-9-]{0,179})(?:\/(studioband|dreamcast|anidub)\/(\d+(?:\.\d+)?))?$/i);
+    const voiceRoute = url.pathname.match(/^\/data\/voices\/([a-z0-9][a-z0-9-]{0,179})(?:\/([a-z]+)\/(\d+(?:\.\d+)?))?$/i);
     if (voiceRoute) {
-      const release = await getRelease(voiceRoute[1]);
-      if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release, url.searchParams.get('provider')), req);
+      const provider = voiceRoute[2] || url.searchParams.get('provider');
+      if (provider === 'studioband') return json(res, 410, { error: 'Студийная Банда больше не доступна в YORU. Выбери AniLibria, Dream Cast или AniDUB.' }, req);
+      if (provider !== null && (!Object.hasOwn(VOICES, provider) || provider === 'anilibria')) throw new SourceError('Неизвестная студия озвучки.', 400);
+      const context = voiceContexts.read(url.searchParams.get('context'), voiceRoute[1]);
+      const release = context && provider ? context : await getRelease(voiceRoute[1]);
+      if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release, provider), req);
       const episode = await getVoiceEpisode(release, voiceRoute[2], Number(voiceRoute[3]));
       return json(res, 200, { ...episode, sources: Object.fromEntries(Object.entries(episode.sources).map(([quality, value]) => [quality, media.wrap(value)]).filter(([, value]) => value)) }, req);
     }

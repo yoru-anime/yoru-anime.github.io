@@ -12,6 +12,7 @@ import { createHostedAccess, isSecureRequest } from '../lib/hosting.mjs';
 import { buildHosting } from '../lib/hosting-build.mjs';
 import { clientAddress } from '../lib/public-access.mjs';
 import { ROOT } from '../lib/source.mjs';
+import { createVoiceContext } from '../lib/voice-context.mjs';
 
 const publicOrigin = 'https://yoru-test.alwaysdata.net';
 const frontend = 'https://yoru-anime.github.io';
@@ -44,7 +45,7 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
   const port = listener.address().port;
   await new Promise(resolve => listener.close(resolve));
-  const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), YORU_PUBLIC_ORIGIN: publicOrigin, YORU_FRONTEND_ORIGIN: frontend, YORU_DATA_DIR: directory, YORU_PROXY_ADDRESSES: '127.0.0.1,::1' };
+  const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), YORU_PUBLIC_ORIGIN: publicOrigin, YORU_FRONTEND_ORIGIN: frontend, YORU_DATA_DIR: directory, YORU_PROXY_ADDRESSES: '127.0.0.1,::1', YORU_MEDIA_SECRET: 'ab'.repeat(32) };
   let child;
   async function stop() {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -95,6 +96,12 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
   assert.equal((await call('/data/home', { headers: { origin: 'https://evil.example' } })).status, 403);
   for (const route of ['/private/accounts.sqlite', '/.env', '/deploy.config.json']) assert.equal((await call(route, { headers: { origin: publicOrigin } })).status, 404);
+  assert.equal((await call('/data/voices/not-a-real-alias/studioband/1')).status, 410);
+  assert.equal((await call('/data/voices/not-a-real-alias?provider=studioband')).status, 410);
+  assert.equal((await call('/data/voices/not-a-real-alias?provider=unknown')).status, 400);
+  const context = createVoiceContext(Buffer.from(env.YORU_MEDIA_SECRET, 'hex')).issue({ alias: 'not-a-real-alias', restriction: true }).voiceContext;
+  assert.equal((await call(`/data/voices/not-a-real-alias/dreamcast/1?context=${context}`)).status, 403, 'Signed restrictions must apply without fetching AniLibria');
+  assert.equal((await call(`/data/voices/another-alias/dreamcast/1?context=${context}`)).status, 400);
   const dataAddress = '198.51.100.80';
   let generalResponse;
   for (let index = 0; index < 121; index++) generalResponse = await call('/data/home', { headers: { 'x-real-ip': dataAddress } });
@@ -102,7 +109,7 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   assert.ok(Number(generalResponse.headers.get('retry-after')) >= 1 && Number(generalResponse.headers.get('retry-after')) <= 60);
   const voicesAddress = '198.51.100.81';
   let voicesResponse;
-  for (let index = 0; index < 31; index++) voicesResponse = await call('/data/voices/not-a-real-alias/studioband/not-an-episode', { headers: { 'x-real-ip': voicesAddress } });
+  for (let index = 0; index < 31; index++) voicesResponse = await call('/data/voices/not-a-real-alias/dreamcast/not-an-episode', { headers: { 'x-real-ip': voicesAddress } });
   assert.equal(voicesResponse.status, 429);
   assert.ok(Number(voicesResponse.headers.get('retry-after')) >= 1 && Number(voicesResponse.headers.get('retry-after')) <= 60);
   const credentials = { username: 'HostedUser', password: 'Hosted test password 2026' };

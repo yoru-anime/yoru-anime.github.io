@@ -44,16 +44,16 @@ try {
   await page.waitForFunction(() => state.player.voices && !state.player.voices.pending?.length, null, { timeout: 60000 });
   if (await page.evaluate(() => state.player.voices.unavailable.some(v => v.reason === 'unreachable'))) {
     await page.locator('[data-action="retry-voices"]').click();
-    await page.waitForFunction(() => state.player.voices?.voices.length === 4, null, { timeout: 60000 });
+    await page.waitForFunction(() => state.player.voices?.voices.length === 3, null, { timeout: 60000 });
   }
-  assert.equal(await page.evaluate(() => state.player.voices.voices.length), 4);
-  assert.deepEqual(await page.locator('#voice-select option:enabled').evaluateAll(options => options.map(o => o.value)), ['anilibria', 'studioband', 'dreamcast', 'anidub']);
+  assert.equal(await page.evaluate(() => state.player.voices.voices.length), 3);
+  assert.deepEqual(await page.locator('#voice-select option:enabled').evaluateAll(options => options.map(o => o.value)), ['anilibria', 'dreamcast', 'anidub']);
   assert.equal(await page.locator('iframe').count(), 0);
-  check('All three additional studios are explicitly available for 28 episodes');
+  check('Dream Cast and AniDUB are explicitly available alongside AniLibria');
   await page.evaluate(() => { state.player.video.pause(); state.player.video.currentTime = 90; });
   await page.waitForFunction(() => state.player.video.readyState >= 3 && Math.abs(state.player.video.currentTime - 90) < 1);
   await page.locator('#speed-select').selectOption('1.25');
-  for (const provider of ['studioband', 'dreamcast', 'anidub', 'anilibria']) {
+  for (const provider of ['dreamcast', 'anidub', 'anilibria']) {
     const providerSource = await page.locator('#anime-video').evaluate(video => video.currentSrc);
     await page.locator('#voice-select').selectOption(provider);
     await ready(provider, 720, providerSource);
@@ -94,7 +94,7 @@ try {
   const delayed = new Promise(resolve => { releaseDelayed = resolve; });
   let entered;
   const intercepted = new Promise(resolve => { entered = resolve; });
-  const pattern = '**/data/voices/sousou-no-frieren/dreamcast/1';
+  const pattern = '**/data/voices/sousou-no-frieren/dreamcast/1*';
   await page.route(pattern, async route => {
     const response = await route.fetch();
     entered();
@@ -103,20 +103,20 @@ try {
   });
   await page.locator('#voice-select').selectOption('dreamcast');
   await intercepted;
-  await page.locator('#voice-select').selectOption('studioband');
-  await ready('studioband', 720);
+  await page.locator('#voice-select').selectOption('anilibria');
+  await ready('anilibria', 720);
   releaseDelayed();
   await page.unrouteAll({ behavior: 'wait' });
-  assert.equal(await page.locator('#voice-select').inputValue(), 'studioband');
-  assert.equal((await playback()).provider, 'studioband');
+  assert.equal(await page.locator('#voice-select').inputValue(), 'anilibria');
+  assert.equal((await playback()).provider, 'anilibria');
   check('A late response cannot override a more recent studio selection');
   await page.route(pattern, route => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({error:'Проверка временного сбоя источника'}) }));
   const beforeFailure = await playback();
   await page.locator('#voice-select').selectOption('dreamcast');
-  await ready('studioband');
-  assert.equal(await page.locator('#voice-select').inputValue(), 'studioband');
+  await ready('anilibria');
+  assert.equal(await page.locator('#voice-select').inputValue(), 'anilibria');
   assert.ok((await playback()).paused && Math.abs((await playback()).position - beforeFailure.position) < 2);
-  assert.equal(await page.evaluate(() => state.settings.voice), 'studioband');
+  assert.equal(await page.evaluate(() => state.settings.voice), 'anilibria');
   await page.unroute(pattern);
   check('A source lookup failure restores the previous studio, paused position and preference');
   for (const width of [320, 360, 390, 768, 1440]) {
