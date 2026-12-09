@@ -136,10 +136,11 @@ function toggleFavorite(alias) {
   if (state.view === 'favorites') renderFavorites();
 }
 
-async function request(url, { timeout = 20_000, attempts = 2 } = {}) {
+async function request(url, { timeout = 20_000, attempts = 2, signal } = {}) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const response = await backendFetch(url, { signal: AbortSignal.timeout(timeout) });
+      signal?.throwIfAborted();
+      const response = await backendFetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data) {
         const error = new Error(data?.error || 'Сервер не передал данные. Попробуй открыть страницу ещё раз.');
@@ -148,6 +149,7 @@ async function request(url, { timeout = 20_000, attempts = 2 } = {}) {
       }
       return data;
     } catch (error) {
+      if (signal?.aborted) throw error;
       if (error.retryable === false || attempt === attempts - 1) {
         if (['TimeoutError', 'AbortError'].includes(error.name) || error instanceof TypeError) throw new Error('Соединение прервалось или сервер отвечает слишком долго. Попробуй ещё раз.');
         throw error;
@@ -159,7 +161,7 @@ async function request(url, { timeout = 20_000, attempts = 2 } = {}) {
 async function loadRelease(alias, refresh = false) {
   if (!refresh && state.releases.has(alias)) return state.releases.get(alias);
   if (!refresh && state.releasePending.has(alias)) return state.releasePending.get(alias);
-  const pending = request(`/data/release/${encodeURIComponent(alias)}`).then(release => {
+  const pending = request(`/data/release/${encodeURIComponent(alias)}${refresh ? '?refresh=1' : ''}`).then(release => {
     state.releases.set(alias, release);
     remember([release]);
     return release;
@@ -265,6 +267,7 @@ function renderHome() {
     <div class="home-intro"><div><p class="eyebrow">ТВОЁ ВРЕМЯ ДЛЯ АНИМЕ</p><h2>Оставь день за кадром<span class="accent">.</span></h2></div><span class="home-intro-note">Зимние вечера — для аниме</span></div>
     <section class="hero" aria-labelledby="hero-title">
       <picture><source media="(max-width: 760px)" srcset="/assets/frieren-mobile.webp"><img class="hero-image" src="/assets/frieren-hero.webp" alt="Фрирен с волшебным посохом под синим небом" fetchpriority="high" width="1920" height="1080"></picture>
+      <img class="hero-garland" src="/assets/winter-garland.svg" width="680" height="180" alt="" aria-hidden="true" decoding="async">
       <div class="hero-voice">${icon('headphones')}AniLibria<span class="online-dot"></span></div>
       <div class="hero-content">
         <p class="eyebrow"><span class="hero-pick">ВЫБОР YORU</span>ИСТОРИЯ, КОТОРАЯ ОСТАНЕТСЯ С ТОБОЙ</p>
@@ -462,6 +465,8 @@ async function selectEpisode(number, options = {}) {
   const base = player.release.episodes.find(item => item.number === number) || player.release.episodes[0];
   if (!base) return;
   const selection = ++player.selection;
+  player.episodeRequest?.abort();
+  player.episodeRequest = new AbortController();
   const provider = options.provider || player.provider;
   const saved = state.library.history[player.release.alias];
   const resume = options.resume ?? (saved?.episode === base.number && !saved.completed ? saved.position : 0);
@@ -469,6 +474,7 @@ async function selectEpisode(number, options = {}) {
   if (!player.loading) player.previousPlayback = { episode: player.episode, provider: player.provider, sourceUrl: player.sourceUrl, quality: $('#quality-select').value, resume: player.video.currentTime, playing: !player.video.paused };
   const previous = player.previousPlayback;
   player.playback = { resume, playing };
+  player.sourceRefreshed = Boolean(options.recovering);
   player.awaitingVoice = Boolean(options.defer);
   player.provider = provider;
   player.episode = { ...base, sources: provider === 'anilibria' ? base.sources : {}, opening: provider === 'anilibria' ? base.opening : null, ending: provider === 'anilibria' ? base.ending : null };
@@ -496,7 +502,7 @@ async function selectEpisode(number, options = {}) {
   if (options.defer) return;
   if (provider !== 'anilibria') {
     try {
-      const resolved = await request(`/data/voices/${encodeURIComponent(player.release.alias)}/${provider}/${base.number}`, { timeout: 45_000, attempts: 1 });
+      const resolved = await request(`/data/voices/${encodeURIComponent(player.release.alias)}/${provider}/${base.number}`, { timeout: 25_000, attempts: 2, signal: player.episodeRequest.signal });
       if (state.player !== player || selection !== player.selection) return;
       player.episode.sources = resolved.sources;
       player.sourceUrl = resolved.sourceUrl;
@@ -572,6 +578,29 @@ function watchPlayerLoad(player) {
   }, 20_000);
 }
 
+async function refreshPlayerSource(player) {
+  if (state.player !== player || player.sourceRefreshed) return false;
+  player.sourceRefreshed = true;
+  const selection = player.selection;
+  const number = player.episode.number;
+  const provider = player.provider;
+  const resume = player.loading ? player.playback?.resume || 0 : player.video.currentTime;
+  const playing = player.loading ? player.playback?.playing ?? true : !player.video.paused;
+  player.hls?.stopLoad();
+  showPlayerStatus(`<span class="spinner"></span><p>Восстанавливаем соединение · ${escapeHTML(VOICE_LABELS[provider])}…</p>`);
+  try {
+    if (provider === 'anilibria') {
+      const fresh = await loadRelease(player.release.alias, true);
+      if (state.player !== player || selection !== player.selection) return true;
+      player.release = fresh;
+    }
+    if (state.player === player && selection === player.selection) await selectEpisode(number, { provider, resume, playing, recovering: true });
+  } catch (error) {
+    if (state.player === player && selection === player.selection) showPlayerError(error.message);
+  }
+  return true;
+}
+
 async function attachSource(quality, { resume = 0, playing = true } = {}) {
   const player = state.player;
   if (!player?.episode) return;
@@ -626,7 +655,14 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   catch (error) { if (isCurrent()) showPlayerError(error.message); return; }
   if (!isCurrent()) return;
   if (window.Hls?.isSupported()) {
-    const hls = new window.Hls({ startPosition: resume > 0 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true, xhrSetup: setupMediaRequest });
+    const hls = new window.Hls({
+      startPosition: resume > 0 ? resume : -1, maxBufferLength: 35, maxMaxBufferLength: 70, backBufferLength: 35, enableWorker: true, xhrSetup: setupMediaRequest,
+      manifestLoadPolicy: { default: {
+        maxTimeToFirstByteMs: 10_000, maxLoadTimeMs: 15_000,
+        timeoutRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 1000 },
+        errorRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 1000 },
+      } },
+    });
     player.hls = hls;
     if (window.Hls.Events.SUBTITLE_TRACKS_UPDATED) hls.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
       if (!isCurrent()) return;
@@ -645,10 +681,16 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
       }
     });
     hls.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
-    hls.on(window.Hls.Events.ERROR, (_, data) => {
+    hls.on(window.Hls.Events.ERROR, async (_, data) => {
       if (!isCurrent() || !data.fatal) return;
-      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && player.networkRecoveries++ < 2) {
-        hls.startLoad();
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+        const status = data.response?.code || data.networkDetails?.status;
+        // startLoad only resumes known levels. A failed initial manifest must
+        // resolve a fresh provider URL, which may select another healthy CDN.
+        const manifestFailed = String(data.details || '').startsWith('manifest');
+        if (!manifestFailed && ![401, 403, 404, 410].includes(status) && player.networkRecoveries++ < 2) { hls.startLoad(); return; }
+        if (!player.sourceRefreshed) { await refreshPlayerSource(player); return; }
+        showPlayerError('Видеосервер выбранной озвучки не ответил. Повтори загрузку или выбери другую студию.');
       } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && player.mediaRecoveries++ < 2) {
         hls.recoverMediaError();
       } else showPlayerError('Видеосервер выбранной озвучки не ответил или серия недоступна. Попробуй повторить загрузку.');
@@ -702,8 +744,11 @@ function bindPlayerEvents(video) {
     state.settings.muted = video.muted;
     saveStorage(SETTINGS, state.settings);
   });
-  video.addEventListener('error', () => {
-    if (state.player?.video === video && !state.player.loading && video.error) showPlayerError('Не удалось воспроизвести серию. Попробуй другое качество или повтори загрузку.');
+  video.addEventListener('error', async () => {
+    const player = state.player;
+    if (player?.video !== video || player.awaitingVoice || !video.error) return;
+    if (!player.hls && !player.sourceRefreshed) { await refreshPlayerSource(player); return; }
+    if (!player.hls || !player.loading) showPlayerError('Не удалось воспроизвести серию. Попробуй другое качество или повтори загрузку.');
   });
 }
 
@@ -735,6 +780,8 @@ function teardownPlayer() {
   state.player = null;
   clearTimeout(player.waitingTimer);
   clearTimeout(player.loadTimer);
+  player.episodeRequest?.abort();
+  player.voiceRequest?.abort();
   player.cleanupUI?.();
   player.hls?.destroy();
   player.video.pause();
@@ -840,10 +887,7 @@ document.addEventListener('click', async event => {
         const fresh = await loadRelease(player.release.alias, true);
         if (state.player !== player) break;
         player.release = fresh;
-        player.episode = fresh.episodes.find(episode => episode.number === episodeNumber) || fresh.episodes[0];
-        player.networkRecoveries = 0;
-        player.mediaRecoveries = 0;
-        attachSource($('#quality-select').value, { resume: position, playing: true });
+        selectEpisode(episodeNumber, { provider: 'anilibria', resume: position || player.playback?.resume || 0, playing: true });
       } catch (error) { if (state.player === player) showPlayerError(error.message); }
       break;
     }

@@ -56,24 +56,76 @@ test('restricted releases cannot resolve an alternative voice', async () => {
   await assert.rejects(() => getVoiceEpisode(release, 'dreamcast', 1), error => error.status === 403);
 });
 
+test('Studio Band retries temporary failures and renews the complete session after an invalid media response', async t => {
+  const hash = 'b'.repeat(32);
+  const player = `var translationTitle = "Studio Band"; var urlParams = '{"fixture":"session"}'; vInfo.type = 'serial'; vInfo.id = '11'; vInfo.hash = '${hash}';`;
+  let searches = 0, sessions = 0, resolutions = 0;
+  t.mock.method(globalThis, 'fetch', async (value, options) => {
+    const url = new URL(value);
+    if (url.hostname === 'www.studiobandme.ru' && url.pathname === '/') {
+      if (++searches === 1) return new Response('temporarily unavailable', { status: 503, headers: { 'retry-after': '0' } });
+      return new Response('<a href="https://www.studiobandme.ru/fixture" class="item-main__title">Fixture (2023)</a>');
+    }
+    if (url.hostname === 'www.studiobandme.ru') return new Response(`<div data-title-id="123"></div><iframe src="https://kodikplayer.com/serial/11/${hash}/720p"></iframe>`);
+    if (url.hostname === 'kodikplayer.com' && url.pathname !== '/ftor') {
+      if (!url.searchParams.has('episode')) return new Response(`<option data-media-id="11" data-media-hash="${hash}" data-media-type="serial" data-translation-type="voice" data-title="Studio Band"></option>${player}`);
+      sessions++;
+      return new Response(player, { headers: { 'set-cookie': `fixture-session=${sessions}; Secure; Path=/` } });
+    }
+    assert.equal(url.href, 'https://kodikplayer.com/ftor');
+    assert.equal(options.headers.Cookie, `fixture-session=${sessions}`);
+    assert.equal(options.headers.Origin, 'https://kodikplayer.com');
+    assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest');
+    assert.equal(options.body.get('id'), '11');
+    if (++resolutions === 1) return new Response('<html>temporary edge response</html>');
+    return Response.json({ links: { 720: [{ src: 'https://evil.example/private' }, { src: '//cloud2.solodcdn.com/useruploads/fixture/720.m3u8' }] } });
+  });
+  const release = { alias: `band-recovery-${Date.now()}`, name: 'Fixture', year: 2023, animeId: 123, episodes: [] };
+  const options = await getVoiceOptions(release, 'studioband');
+  assert.deepEqual(options.voices.map(item => item.provider), ['studioband']);
+  assert.equal(searches, 2, 'A temporary 503 must not remove the studio');
+  const episode = await getVoiceEpisode(release, 'studioband', 1);
+  assert.equal(episode.sources[720], 'https://cloud2.solodcdn.com/useruploads/fixture/720.m3u8');
+  assert.equal(sessions, 2, 'Invalid media JSON requires fresh parameters and cookies');
+  assert.equal(resolutions, 2);
+});
+
+test('provider lookup does not retry permanent HTTP failures or accept unknown studios', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response('', { status: 404 }); });
+  const options = await getVoiceOptions({ alias: `missing-studio-${Date.now()}`, english: 'Missing Series' }, 'anidub');
+  assert.equal(calls, 1);
+  assert.deepEqual(options.unavailable, [{ provider: 'anidub', voice: 'AniDUB', reason: 'unreachable' }]);
+  for (const provider of ['unknown', 'constructor', '__proto__']) {
+    await assert.rejects(() => getVoiceOptions({}, provider), error => error.status === 400);
+    await assert.rejects(() => getVoiceEpisode({}, provider, 1), error => error.status === 400);
+  }
+});
+
 test('AniDUB master, playlist, key and segments use the same identity for signed media', async t => {
   const asset = '/s3/' + 'a'.repeat(32);
   const master = `https://cdn2.anivids.link/vod1${asset}/fhd.mp4/chunk.m3u8?md5=signed`;
   const key = 'https://player.ladonyvesna2005.info/out.php?nimblesessionid=42';
-  let identity;
+  let identity, resolutions = 0;
   t.mock.method(globalThis, 'fetch', async (value, options) => {
     const url = new URL(value);
     if (url.hostname === 'www.anidub.com' && url.pathname === '/') return new Response('<a class="th-in" href="https://anidub.com/123-fixture.html"><div class="th-title">Fixture Series</div><a href="/xfsearch/year/2023/">2023</a></a></div>');
     if (url.hostname === 'www.anidub.com') return new Response(`<iframe src="https://player.ladonyvesna2005.info/index.php?v=${asset}&playlist"></iframe>`);
     if (url.pathname === '/index.php') return new Response(`window.PLAYER_CONTEXT = ${JSON.stringify({episodes:[{label:'1 серия',link:asset}]})};\nwindow.PLAYER_TELEMETRY_CONFIG = {"asset_name":"Fixture.Rus.AniDub.com.mp4"};`);
-    if (url.pathname === '/vid.php') { identity = options.headers['User-Agent']; return new Response(`#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\n${master}`); }
+    if (url.pathname === '/vid.php') {
+      identity = options.headers['User-Agent'];
+      return new Response(`#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\n${++resolutions === 1 ? master.replace('cdn2.', 'cdn5.') : master}`);
+    }
     assert.ok(identity);
     assert.equal(options.headers['User-Agent'], identity, 'Signed URLs must retain the identity used to request them');
     assert.equal(options.headers.Referer, 'https://player.ladonyvesna2005.info/');
+    if (url.hostname === 'cdn5.anivids.link') return new Response('', { status: 503, headers: { 'retry-after': '0' } });
     if (url.pathname.endsWith('.m3u8')) return new Response(`#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="${key}"\nn_0.ts`);
     return new Response(new Uint8Array(url.pathname === '/out.php' ? 16 : 188));
   });
   const episode = await getVoiceEpisode({alias:`identity-fixture-${Date.now()}`,english:'Fixture Series',year:2023}, 'anidub', 1);
+  assert.equal(resolutions, 2, 'An unavailable provider CDN requires a new signed session from vid.php');
+  assert.equal(episode.sources[720], master);
   const relay = createMediaRelay('test');
   const response = await relay.fetchUpstream(episode.sources[720]);
   let playlist;

@@ -15,6 +15,7 @@ Object.assign(ICONS, {
   forward: '<path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/><text x="12" y="16" text-anchor="middle" font-size="9" stroke="none" fill="currentColor">10</text>',
   captions: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h4m-4 4h3m4-4h3m-3 4h3"/>',
   upload: '<path d="M12 15V3m-4 4 4-4 4 4"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
+  settings: '<path d="m10 3-.6 2.2-2 .8-2-1.1-2 3.4L5 10v2l-1.6 1.7 2 3.4 2-1.1 2 .8.6 2.2h4l.6-2.2 2-.8 2 1.1 2-3.4L19 12v-2l1.6-1.7-2-3.4-2 1.1-2-.8L14 3Z"/><circle cx="12" cy="11" r="3"/>',
 });
 
 function watchMarkup(release) {
@@ -27,8 +28,10 @@ function watchMarkup(release) {
   <div class="watch-layout">
     <section class="watch-main" aria-label="Видеоплеер YORU">
       <div class="player-frame is-paused" tabindex="0" aria-label="Плеер. Пробел — пауза, стрелки — перемотка">
+        <div class="player-viewport">
         <video id="anime-video" playsinline preload="metadata" aria-label="Аниме в озвучке AniLibria"></video>
-        <div class="player-topline"><span class="player-wordmark">yoru<span>.</span></span><span id="player-episode-label"></span></div>
+        <div class="player-topline"><span class="player-wordmark">yoru<span>.</span></span><div class="player-context"><span id="player-voice-label">AniLibria</span><span class="player-context-divider">/</span><span id="player-episode-label"></span><button class="player-control player-settings-toggle" type="button" data-action="player-settings" aria-label="Качество и озвучка" aria-expanded="false" aria-controls="player-settings" title="Качество и озвучка">${icon('settings')}</button></div></div>
+        <div class="player-settings" id="player-settings" hidden><p>Твой просмотр</p><label>Качество<select id="fullscreen-quality" aria-label="Качество видео в плеере"></select></label><label>Озвучка<select id="fullscreen-voice" aria-label="Студия озвучки в плеере"></select></label><small>Настройки применяются без выхода из полного экрана</small></div>
         <button class="player-big-play" type="button" data-action="player-play" aria-label="Воспроизвести">${icon('play')}</button>
         <span class="player-feedback" id="player-feedback" role="status" aria-live="polite"></span>
         <div class="player-status" id="player-status" role="status">${playerLoading()}</div>
@@ -47,9 +50,10 @@ function watchMarkup(release) {
             <button class="player-control" id="fullscreen-toggle" type="button" data-action="player-fullscreen" aria-label="Полный экран" title="Полный экран (F)">${icon('expand')}</button>
           </div>
         </div>
+        </div>
       </div>
       <div class="player-toolbar"><label class="voice-label">${icon('headphones')}<span>Озвучка</span><select class="quality-select voice-select" id="voice-select" aria-label="Студия озвучки"><option value="anilibria">AniLibria</option></select></label><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
-      <p class="voice-status" id="voice-status" role="status">Ищем озвучки Студийной Банды, Dream Cast и AniDUB…</p>
+      <p class="voice-status is-checking" id="voice-status" role="status">Ищем озвучки Студийной Банды, Dream Cast и AniDUB…</p>
       <h1 class="player-title">${escapeHTML(release.name)}</h1><p class="episode-subtitle" id="episode-subtitle"></p>
       <div class="watch-actions">
         <button class="button secondary" type="button" data-action="previous-episode" id="previous-episode">${icon('chevron-left')}Предыдущая</button>
@@ -81,9 +85,10 @@ function paintVoices(player) {
     const voice = player.voices?.voices.find(item => item.provider === provider);
     const available = provider === 'anilibria' ? episodeAvailable(player.release.episodes.find(e => e.number === current)) : voice?.episodes.includes(current);
     const unavailable = player.voices?.unavailable.find(item => item.provider === provider);
-    const note = available ? '' : unavailable?.reason === 'unreachable' ? ' · источник не отвечает' : voice ? ' · нет этой серии' : player.voices ? ' · не найдена' : ' · ищем…';
+    const note = available ? '' : player.voices?.pending?.includes(provider) || !player.voices ? ' · ищем…' : unavailable?.reason === 'unreachable' ? ' · источник не отвечает' : voice ? ' · нет этой серии' : ' · не найдена';
     return `<option value="${provider}"${provider === player.provider ? ' selected' : ''}${!available ? ' disabled' : ''}>${escapeHTML(label + note)}</option>`;
   }).join('');
+  $('#fullscreen-voice').innerHTML = select.innerHTML;
   const available = voiceEpisodes(player);
   const index = available.findIndex(e => e.number === current);
   $('#previous-episode').disabled = index <= 0;
@@ -91,36 +96,55 @@ function paintVoices(player) {
   $('[data-action="player-next"]').disabled = $('#next-episode').disabled;
   $$('.playlist-episode').forEach(button => { button.disabled = !available.some(e => e.number === Number(button.dataset.episode)); });
   player.video.setAttribute('aria-label', `Аниме в озвучке ${VOICE_LABELS[player.provider]}`);
+  $('#player-voice-label').textContent = VOICE_LABELS[player.provider];
 }
 
 async function loadPlayerVoices(player, preferred = 'anilibria') {
   const lookup = player.voiceLookup = (player.voiceLookup || 0) + 1;
+  player.voiceRequest?.abort();
+  const controller = player.voiceRequest = new AbortController();
+  const providers = Object.keys(VOICE_LABELS).filter(provider => provider !== 'anilibria');
   const output = $('#voice-status');
-  try {
-    const result = await request(`/data/voices/${encodeURIComponent(player.release.alias)}`, { timeout: 55_000, attempts: 1 });
-    if (state.player !== player || player.voiceLookup !== lookup) return;
-    player.voices = result;
+  player.voices ||= { voices: [{ provider: 'anilibria', voice: VOICE_LABELS.anilibria, episodes: player.release.episodes.filter(episodeAvailable).map(episode => episode.number) }], unavailable: [] };
+  player.voices.pending = [...providers];
+  const current = () => state.player === player && player.voiceLookup === lookup && !controller.signal.aborted;
+  const paint = () => {
+    if (!current()) return;
     paintVoices(player);
-    const found = result.voices.length - 1;
-    output.textContent = found ? `Доступно студий: ${result.voices.length}. Выбирай озвучку в своём ритме.` : 'Для этого аниме пока найдена озвучка AniLibria.';
-    if (result.unavailable.some(item => item.reason === 'unreachable')) {
-      output.textContent += ' Часть источников не ответила.';
+    const result = player.voices;
+    output.classList.toggle('is-checking', result.pending.length > 0);
+    output.textContent = result.pending.length ? `Доступно студий: ${result.voices.length}. Проверяем остальные…` : result.voices.length > 1 ? `Доступно студий: ${result.voices.length}. Выбирай озвучку в своём ритме.` : 'Для этого аниме пока найдена озвучка AniLibria.';
+    if (!result.pending.length && result.unavailable.some(item => item.reason === 'unreachable')) {
+      output.append(' Часть источников не ответила.');
       const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.action = 'retry-voices'; retry.textContent = 'Проверить ещё раз'; output.append(' ', retry);
     }
-    const voice = result.voices.find(item => item.provider === preferred && item.episodes.includes(player.episode.number));
-    if (preferred !== 'anilibria' && voice && player.awaitingVoice && !player.voiceChanged) await selectEpisode(player.episode.number, { provider: preferred, ...player.playback });
-    else if (preferred !== 'anilibria' && !voice && !player.voiceChanged) {
-      toast(`${VOICE_LABELS[preferred] || 'Сохранённая озвучка'} сейчас недоступна для этой серии. Выбрана AniLibria.`);
-      if (state.player === player && player.awaitingVoice) selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+  };
+  paint();
+  await Promise.allSettled(providers.map(async provider => {
+    let voice;
+    try {
+      const result = await request(`/data/voices/${encodeURIComponent(player.release.alias)}?provider=${provider}`, { timeout: 26_000, attempts: 1, signal: controller.signal });
+      if (!current()) return;
+      voice = result.voices.find(item => item.provider === provider);
+      player.voices.voices = player.voices.voices.filter(item => item.provider !== provider);
+      player.voices.unavailable = player.voices.unavailable.filter(item => item.provider !== provider);
+      if (voice) player.voices.voices.push(voice);
+      else player.voices.unavailable.push(result.unavailable.find(item => item.provider === provider) || { provider, reason: 'not-found' });
+    } catch {
+      if (!current()) return;
+      player.voices.unavailable = player.voices.unavailable.filter(item => item.provider !== provider);
+      player.voices.unavailable.push({ provider, reason: 'unreachable' });
     }
-  } catch {
-    if (state.player !== player || player.voiceLookup !== lookup) return;
-    output.innerHTML = 'Не удалось проверить другие озвучки. <button type="button" data-action="retry-voices">Повторить поиск</button>';
-    if (preferred !== 'anilibria' && player.awaitingVoice && !player.voiceChanged) {
-      toast('Сохранённую озвучку сейчас не удалось загрузить. Выбрана AniLibria.');
-      selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+    if (!current()) return;
+    player.voices.pending = player.voices.pending.filter(item => item !== provider);
+    paint();
+    if (provider !== preferred || !player.awaitingVoice || player.voiceChanged) return;
+    if (voice?.episodes.includes(player.episode.number)) await selectEpisode(player.episode.number, { provider, ...player.playback });
+    else {
+      toast(`${VOICE_LABELS[preferred]} сейчас недоступна для этой серии. Выбрана AniLibria.`);
+      await selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
     }
-  }
+  }));
 }
 
 async function switchVoice(provider) {
@@ -244,10 +268,15 @@ function seekPlayer(offset) {
 }
 
 async function togglePlayerFullscreen() {
+  const player = state.player;
+  const frame = $('.player-frame');
+  if (!player || !frame) return;
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if ($('.player-frame')?.requestFullscreen) await $('.player-frame').requestFullscreen();
-    else if (state.player?.video.webkitEnterFullscreen) state.player.video.webkitEnterFullscreen();
+    else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+    else if (frame.requestFullscreen) await frame.requestFullscreen();
+    else if (frame.webkitRequestFullscreen) frame.webkitRequestFullscreen();
+    else if (player.video.webkitEnterFullscreen) player.video.webkitEnterFullscreen();
     else toast('Полный экран недоступен в этом браузере');
   } catch { toast('Браузер не разрешил полный экран. Попробуй ещё раз.'); }
 }
@@ -260,12 +289,49 @@ function bindCustomControls(player) {
   const controller = new AbortController();
   const on = (element, type, handler) => element.addEventListener(type, handler, { signal: controller.signal });
   let hideTimer;
+  let fullscreenSession = 0;
+  let orientationOwned = false;
+  let inFullscreen = false;
+  const touchScreen = () => matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  const full = () => document.fullscreenElement === frame || document.webkitFullscreenElement === frame;
+  const syncLandscapeCanvas = () => {
+    frame.classList.toggle('fullscreen-portrait', full() && touchScreen() && innerHeight > innerWidth);
+  };
+  const unlockOrientation = () => {
+    if (!orientationOwned) return;
+    orientationOwned = false;
+    try { screen.orientation?.unlock?.(); } catch {}
+  };
+  const syncFullscreen = () => {
+    const active = full();
+    const button = $('#fullscreen-toggle');
+    button.innerHTML = icon(active ? 'collapse' : 'expand');
+    button.setAttribute('aria-label', active ? 'Выйти из полного экрана' : 'Полный экран');
+    syncLandscapeCanvas();
+    if (active !== inFullscreen) {
+      inFullscreen = active;
+      const session = ++fullscreenSession;
+      if (active && touchScreen() && screen.orientation?.lock) {
+        orientationOwned = true;
+        // The canvas rotates immediately if the browser declines the OS lock.
+        Promise.resolve().then(() => screen.orientation.lock('landscape')).then(() => {
+          if (state.player !== player || !full()) {
+            orientationOwned = false;
+            try { screen.orientation.unlock(); } catch {}
+          }
+          else if (session !== fullscreenSession) return;
+          else syncLandscapeCanvas();
+        }).catch(() => { if (session === fullscreenSession) { orientationOwned = false; syncLandscapeCanvas(); } });
+      } else if (!active) unlockOrientation();
+    }
+    reveal();
+  };
   const reveal = () => {
     frame.classList.remove('controls-hidden');
     clearTimeout(hideTimer);
     if (!video.paused && !player.scrubbing) hideTimer = setTimeout(() => {
       const fullscreen = document.fullscreenElement === frame || document.webkitFullscreenElement === frame;
-      if ((!frame.contains(document.activeElement) || fullscreen) && $('#subtitle-menu').hidden && !player.scrubbing && $('#player-status').hidden) frame.classList.add('controls-hidden');
+      if ((!frame.contains(document.activeElement) || fullscreen) && $('#subtitle-menu').hidden && $('#player-settings').hidden && !player.scrubbing && $('#player-status').hidden) frame.classList.add('controls-hidden');
     }, 3000);
   };
   const paintRange = (input, value, maximum) => input.style.setProperty('--range-progress', `${maximum ? Math.max(0, Math.min(100, value / maximum * 100)) : 0}%`);
@@ -309,6 +375,22 @@ function bindCustomControls(player) {
   on(frame, 'focusout', reveal);
   on(video, 'click', togglePlayback);
   on(video, 'dblclick', togglePlayerFullscreen);
+  on($('#fullscreen-quality'), 'change', event => {
+    const select = $('#quality-select');
+    select.value = event.target.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    $('#player-settings').hidden = true;
+    $('[data-action="player-settings"]').setAttribute('aria-expanded', 'false');
+    reveal();
+  });
+  on($('#fullscreen-voice'), 'change', event => {
+    const select = $('#voice-select');
+    select.value = event.target.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    $('#player-settings').hidden = true;
+    $('[data-action="player-settings"]').setAttribute('aria-expanded', 'false');
+    reveal();
+  });
   for (const event of ['play', 'pause', 'ended']) on(video, event, syncPlayback);
   for (const event of ['timeupdate', 'durationchange', 'loadedmetadata', 'progress', 'emptied']) on(video, event, syncTime);
   on(video, 'volumechange', syncVolume);
@@ -355,14 +437,16 @@ function bindCustomControls(player) {
     saveStorage(SETTINGS, state.settings);
     playerFeedback(`${video.playbackRate}×`);
   });
-  on(document, 'fullscreenchange', () => {
-    const full = document.fullscreenElement === frame || document.webkitFullscreenElement === frame;
-    $('#fullscreen-toggle').innerHTML = icon(full ? 'collapse' : 'expand');
-    $('#fullscreen-toggle').setAttribute('aria-label', full ? 'Выйти из полного экрана' : 'Полный экран');
-    reveal();
-  });
+  on(document, 'fullscreenchange', syncFullscreen);
+  on(document, 'webkitfullscreenchange', syncFullscreen);
+  on(window, 'resize', syncLandscapeCanvas);
+  if (screen.orientation) on(screen.orientation, 'change', syncLandscapeCanvas);
   on(frame, 'click', event => {
     const button = event.target.closest('[data-action]');
+    if (!event.target.closest('#player-settings, [data-action="player-settings"]')) {
+      $('#player-settings').hidden = true;
+      $('[data-action="player-settings"]').setAttribute('aria-expanded', 'false');
+    }
     if (!button || button.disabled) return;
     switch (button.dataset.action) {
       case 'player-play': togglePlayback(); break;
@@ -374,6 +458,20 @@ function bindCustomControls(player) {
         else video.muted = true;
         break;
       case 'player-fullscreen': togglePlayerFullscreen(); break;
+      case 'player-settings': {
+        const menu = $('#player-settings');
+        menu.hidden = !menu.hidden;
+        button.setAttribute('aria-expanded', String(!menu.hidden));
+        if (!menu.hidden) {
+          $('#fullscreen-quality').innerHTML = $('#quality-select').innerHTML;
+          $('#fullscreen-quality').value = $('#quality-select').value;
+          $('#fullscreen-quality').disabled = $('#quality-select').disabled;
+          $('#fullscreen-voice').innerHTML = $('#voice-select').innerHTML;
+          $('#subtitle-menu').hidden = true;
+          $('[data-action="subtitle-menu"]').setAttribute('aria-expanded', 'false');
+        }
+        break;
+      }
       case 'subtitle-menu': {
         const menu = $('#subtitle-menu');
         menu.hidden = !menu.hidden;
@@ -392,6 +490,14 @@ function bindCustomControls(player) {
   syncPlayback();
   syncVolume();
   player.cleanupUI = () => {
+    ++fullscreenSession;
+    unlockOrientation();
+    if (full()) {
+      try {
+        const exiting = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen?.();
+        exiting?.catch?.(() => {});
+      } catch {}
+    }
     controller.abort(); clearTimeout(hideTimer); clearTimeout(player.feedbackTimer);
     for (const url of player.subtitleObjectURLs || []) URL.revokeObjectURL(url);
   };

@@ -41,7 +41,7 @@ try {
   });
   await ready('anilibria');
   check('AniLibria starts while other studios are being discovered', await playback());
-  await page.waitForFunction(() => Boolean(state.player.voices), null, { timeout: 60000 });
+  await page.waitForFunction(() => state.player.voices && !state.player.voices.pending?.length, null, { timeout: 60000 });
   if (await page.evaluate(() => state.player.voices.unavailable.some(v => v.reason === 'unreachable'))) {
     await page.locator('[data-action="retry-voices"]').click();
     await page.waitForFunction(() => state.player.voices?.voices.length === 4, null, { timeout: 60000 });

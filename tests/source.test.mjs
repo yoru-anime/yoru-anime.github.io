@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stringify } from 'devalue';
-import { parsePage, extractCatalog, extractRelease } from '../lib/source.mjs';
+import { parsePage, extractCatalog, extractRelease, cached, getRelease } from '../lib/source.mjs';
 
 class Reactive {
   constructor(value) { this.value = value; }
@@ -49,4 +49,36 @@ test('keeps actual episode order, source restrictions and available qualities', 
   assert.equal(release.episodes[0].name, 'Первая');
   assert.deepEqual(Object.keys(release.episodes[0].sources), ['480']);
   assert.ok(release.restriction);
+});
+
+test('missing provider matches expire sooner without discarding a previously successful match on network failure', async t => {
+  let time = Date.now(), calls = 0;
+  t.mock.method(Date, 'now', () => time);
+  const key = `cache-lifetime-${time}-${Math.random()}`;
+  const lifetime = value => value.voice ? 30_000 : 2_000;
+  const load = async () => { calls++; return { voice: calls === 1 ? null : { provider: 'fixture' } }; };
+  assert.equal((await cached(key, load, 30_000, lifetime)).voice, null);
+  time += 2_001;
+  assert.equal((await cached(key, load, 30_000, lifetime)).voice.provider, 'fixture');
+  time += 2_001;
+  await cached(key, load, 30_000, lifetime);
+  assert.equal(calls, 2);
+  time += 30_001;
+  const retained = await cached(key, async () => { throw new Error('offline'); }, 30_000, lifetime);
+  assert.equal(retained.voice.provider, 'fixture');
+  assert.equal(retained.stale, true);
+});
+
+test('explicit playback recovery fetches a fresh release instead of reusing its hour-long cache', async t => {
+  const alias = `refresh-${Date.now()}`;
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return new Response(html({ data: { [`anime:releases:one:${alias}`]: { id: 1, alias, name: 'Fixture', episodes: [{ ordinal: 1, hls720: `https://cache-rfn.libria.fun/videos/signed-${calls}.m3u8` }] } } }));
+  });
+  assert.match((await getRelease(alias)).episodes[0].sources[720], /signed-1/);
+  assert.match((await getRelease(alias)).episodes[0].sources[720], /signed-1/);
+  assert.match((await getRelease(alias, { refresh: true })).episodes[0].sources[720], /signed-2/);
+  assert.match((await getRelease(alias, { refresh: true })).episodes[0].sources[720], /signed-2/);
+  assert.equal(calls, 2);
 });

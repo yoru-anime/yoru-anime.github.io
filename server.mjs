@@ -135,7 +135,7 @@ export async function handleRequest(req, res) {
     const voiceRoute = url.pathname.match(/^\/data\/voices\/([a-z0-9][a-z0-9-]{0,179})(?:\/(studioband|dreamcast|anidub)\/(\d+(?:\.\d+)?))?$/i);
     if (voiceRoute) {
       const release = await getRelease(voiceRoute[1]);
-      if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release), req);
+      if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release, url.searchParams.get('provider')), req);
       const episode = await getVoiceEpisode(release, voiceRoute[2], Number(voiceRoute[3]));
       return json(res, 200, { ...episode, sources: Object.fromEntries(Object.entries(episode.sources).map(([quality, value]) => [quality, media.wrap(value)]).filter(([, value]) => value)) }, req);
     }
@@ -143,7 +143,7 @@ export async function handleRequest(req, res) {
     if (url.pathname.startsWith('/data/release/')) {
       const alias = decodeURIComponent(url.pathname.slice('/data/release/'.length));
       if (/^(?:anidub|animevost)-/.test(alias)) return json(res, 410, { error: 'Эта озвучка больше не доступна в YORU. Найди аниме в каталоге AniLibria.' });
-      const release = await getRelease(alias);
+      const release = await getRelease(alias, { refresh: url.searchParams.get('refresh') === '1' });
       return json(res, 200, forClient(release), req);
     }
 

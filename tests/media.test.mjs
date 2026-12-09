@@ -85,3 +85,38 @@ test('sets the appropriate media referer again after a CDN redirect', async () =
   response.releaseUpstream();
   assert.deepEqual(referers, ['https://dreamerscast.com/', 'https://kodikplayer.com/']);
 });
+
+test('retries media connection failures and temporary statuses before streaming while retaining the signed identity and range', async () => {
+  let calls = 0, cancelled = false;
+  const url = 'https://cdn2.anivids.link/vod2/s3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/fhd.mp4/n_0_0_0.ts';
+  const response = await relay.fetchUpstream(url, { headers: { Range: 'bytes=0-1023' } }, async (value, options) => {
+    calls++;
+    assert.equal(value, url);
+    assert.equal(options.headers.Range, 'bytes=0-1023');
+    assert.equal(options.headers['User-Agent'], 'Mozilla/5.0 Yoru/2.0');
+    assert.equal(options.headers.Referer, 'https://player.ladonyvesna2005.info/');
+    if (calls === 1) throw new TypeError('fetch failed');
+    if (calls === 2) return new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 503, headers: { 'retry-after': '0' } });
+    return new Response('video segment', { status: 206 });
+  });
+  try {
+    assert.equal(calls, 3);
+    assert.equal(cancelled, true);
+    assert.equal(response.status, 206);
+    assert.equal(await response.text(), 'video segment');
+  } finally { response.releaseUpstream(); }
+});
+
+test('media retries are bounded and stop after abort without retrying permanent failures', async () => {
+  let calls = 0;
+  const denied = await relay.fetchUpstream(base, {}, async () => { calls++; return new Response('', { status: 403 }); });
+  denied.releaseUpstream();
+  assert.equal(calls, 1);
+  calls = 0;
+  await assert.rejects(() => relay.fetchUpstream(base, {}, async () => { calls++; throw new TypeError('offline'); }));
+  assert.equal(calls, 3);
+  calls = 0;
+  const controller = new AbortController();
+  await assert.rejects(() => relay.fetchUpstream(base, { signal: controller.signal }, async () => { calls++; controller.abort(); throw new TypeError('offline'); }));
+  assert.equal(calls, 1);
+});
