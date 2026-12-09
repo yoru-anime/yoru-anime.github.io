@@ -11,7 +11,7 @@ const staged = process.env.YORU_TEST_STAGE_PAGES === '1';
 const reportName = `catalog-voices-${staged ? 'staged' : 'live'}`;
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
-const report = { site, staged, startedAt: new Date().toISOString(), checks: [], browserErrors: [] };
+const report = { site, staged, startedAt: new Date().toISOString(), checks: [], browserErrors: [], dataResponses: [], networkErrors: [] };
 const check = (name, details = {}) => { report.checks.push({ name, ...details }); console.log(`OK ${name}`); };
 let directory;
 if (staged) {
@@ -29,6 +29,15 @@ if (staged) await context.route(`${site}/**`, async route => {
 });
 const page = await context.newPage();
 page.on('pageerror', error => report.browserErrors.push(error.message));
+const reportPath = url => url.pathname.startsWith('/media/') ? '/media/[signed]' : url.pathname;
+const requestStarted = new WeakMap();
+page.on('request', request => requestStarted.set(request, Date.now()));
+page.on('response', response => {
+  const url = new URL(response.url());
+  if (url.pathname.startsWith('/data/')) report.dataResponses.push({ path: url.pathname, provider: url.searchParams.get('provider'), status: response.status(), elapsedMs: Date.now() - requestStarted.get(response.request()) });
+  if (response.status() >= 400) report.networkErrors.push({ path: reportPath(url), status: response.status() });
+});
+page.on('requestfailed', request => report.networkErrors.push({ path: reportPath(new URL(request.url())), error: request.failure()?.errorText }));
 const alias = 'sousou-no-frieren';
 const catalog = '/catalog?q=Sousou%20no%20Frieren';
 const card = () => page.locator(`#catalog-results .anime-card[data-alias="${alias}"]`);
@@ -38,7 +47,7 @@ const ready = provider => page.waitForFunction(expected => {
 }, provider, { timeout: 90_000 });
 const playback = () => page.evaluate(() => {
   const p = state.player, v = p.video;
-  return { provider: p.provider, episode: p.episode.number, width: v.videoWidth, height: v.videoHeight, audio: v.webkitAudioDecodedByteCount, frames: v.getVideoPlaybackQuality().totalVideoFrames };
+  return { provider: p.provider, episode: p.episode.number, width: v.videoWidth, height: v.videoHeight, audio: v.webkitAudioDecodedByteCount, frames: v.getVideoPlaybackQuality().totalVideoFrames, position: v.currentTime, paused: v.paused };
 });
 try {
   await page.goto(`${site}/#${catalog}`, { waitUntil: 'domcontentloaded' });
@@ -99,7 +108,19 @@ try {
   report.success = true;
 } catch (error) {
   report.success = false; report.error = error.stack; console.error(error); process.exitCode = 1;
-  report.status = await page.evaluate(() => ({ catalog: document.querySelector('#catalog-voice-status')?.textContent, player: document.querySelector('#player-status')?.textContent })).catch(() => null);
+  report.status = await page.evaluate(() => {
+    const player = state.player, video = player?.video;
+    return {
+      route: location.hash,
+      catalog: document.querySelector('#catalog-voice-status')?.textContent,
+      player: document.querySelector('#player-status')?.textContent,
+      statusVisible: !document.querySelector('#player-status')?.hidden,
+      toast: document.querySelector('#toast')?.textContent,
+      provider: player?.provider, loading: player?.loading, awaitingVoice: player?.awaitingVoice,
+      selection: player?.selection, playback: player?.playback,
+      video: video ? { readyState: video.readyState, networkState: video.networkState, time: video.currentTime, paused: video.paused, seeking: video.seeking, width: video.videoWidth, height: video.videoHeight, audio: video.webkitAudioDecodedByteCount, error: video.error?.message } : null,
+    };
+  }).catch(() => null);
   await page.screenshot({ path: path.join(output, `${reportName}-failure.png`), fullPage: true, animations: 'disabled' }).catch(() => {});
 } finally {
   await browser.close(); report.finishedAt = new Date().toISOString();
