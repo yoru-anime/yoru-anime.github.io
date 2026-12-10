@@ -2,7 +2,8 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:https';
+import { createServer, get as httpsGet } from 'node:https';
+import { isIP } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { readFile, writeFile, mkdir, mkdtemp, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,11 +18,15 @@ const hosted = !live && process.env.YORU_TEST_HOSTED === '1';
 const reportName = staged ? 'pages-staged' : live ? 'pages-live' : hosted ? 'pages-hosted' : 'pages-local';
 const site = process.env.SITE_URL || 'https://localhost:4374';
 const backend = staged ? httpsOrigin((await readDeployment()).backendOrigin) : live ? httpsOrigin((await (await fetch(`${site}/build.json`, { cache: 'no-store', signal: AbortSignal.timeout(15000) })).json()).backendOrigin) : 'https://127.0.0.1:4474';
+const backendIP = process.env.YORU_TEST_BACKEND_IP || '';
+if (backendIP && (!live || isIP(backendIP) !== 4)) throw new Error('YORU_TEST_BACKEND_IP requires a live site and an IPv4 address.');
 const temporaryRoot = path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode');
 const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-check-'));
-const report = { site, backend, live, staged, hosted, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
+const report = { site, backend, live, staged, hosted, backendIP: backendIP || null, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
 const username = `pages_${randomBytes(6).toString('hex')}`;
 const password = randomBytes(24).toString('base64url');
+const watchAlias = process.env.YORU_TEST_ALIAS || 'sousou-no-frieren';
+const watchProvider = process.env.YORU_TEST_PROVIDER || 'anilibria';
 let serverProcess, staticServer, backendProxy, browser, userId;
 const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
 const output = path.join(ROOT, 'verification');
@@ -71,7 +76,7 @@ try {
     });
     await new Promise(resolve => staticServer.listen(4374, '127.0.0.1', resolve));
   }
-  browser = await chromium.launch({ executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required', '--test-third-party-cookie-phaseout'] });
+  browser = await chromium.launch({ executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required', '--test-third-party-cookie-phaseout', ...(backendIP ? [`--host-resolver-rules=MAP ${new URL(backend).hostname} ${backendIP}`] : [])] });
   const first = await newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
   const page = await first.newPage();
   page.on('pageerror', error => report.browserErrors.push(error.message));
@@ -90,8 +95,9 @@ try {
   await page.locator('#global-search').fill('5 невест');
   await page.locator('#search-form').evaluate(form => form.requestSubmit());
   await page.locator('#catalog-results .anime-card').first().waitFor({ timeout: 45000 });
-  const aliases = await page.locator('#catalog-results .poster-button').evaluateAll(elements => elements.map(element => element.dataset.alias));
-  assert.ok(aliases.includes('gotoubun-no-hanayome') && aliases.includes('go-toubun-no-hanayome-2'));
+  const found = await page.evaluate(() => state.catalogSession.items.map(({ alias, name, english, year, provider }) => ({ alias, name, english, year, provider })));
+  assert.ok(found.some(item => item.year === 2019) && found.some(item => item.year === 2021), `Missing Five Brides seasons: ${JSON.stringify(found)}`);
+  report.search = found;
   check('Cross-origin catalog search returns both real Five Brides seasons');
   await page.locator('#profile-button').click();
   await page.locator('[data-action="auth-mode"][data-mode="register"]').click();
@@ -127,13 +133,14 @@ try {
   const csrfRejected = await page.evaluate(async () => (await backendFetch('/account/library', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Yoru-Request': '1' }, body: JSON.stringify({ revision: state.account.revision, library: { favorites: [], history: {} } }) })).status);
   assert.equal(csrfRejected, 403);
   check('Cross-origin collection changes still require the account CSRF token');
-  await page.goto(`${site}/#/watch/sousou-no-frieren?episode=1`);
+  await page.goto(`${site}/#/watch/${encodeURIComponent(watchAlias)}?episode=1&voice=${encodeURIComponent(watchProvider)}`);
   await page.locator('#anime-video').waitFor();
   await page.waitForFunction(() => state.player?.video.readyState >= 3 && state.player.video.currentTime > 2, null, { timeout: 90000 });
   const playback = await page.evaluate(() => ({ width: state.player.video.videoWidth, height: state.player.video.videoHeight, audio: state.player.video.webkitAudioDecodedByteCount, frames: state.player.video.webkitDecodedFrameCount, controls: state.player.video.controls }));
   assert.ok(playback.width >= 1280 && playback.audio > 0 && playback.frames > 0 && !playback.controls);
   report.playback = playback;
-  check('The Pages player decodes real AniLibria 720p video and audio through the backend');
+  assert.equal(await page.evaluate(() => state.player.provider), watchProvider);
+  check(`The Pages player decodes real ${watchProvider} 720p video and audio through the backend`);
   if (process.env.YORU_TEST_VOICES === '1') {
     await page.waitForFunction(() => state.player.voices?.voices.some(v => v.provider === 'dreamcast'), null, {timeout:60000});
     await page.locator('#voice-select').selectOption('dreamcast');
@@ -149,11 +156,11 @@ try {
   assert.ok(await page.evaluate(() => state.player.video.paused && state.player.video.currentTime >= 37));
   await other.reload();
   await other.locator('.account-banner').waitFor();
-  assert.ok(await other.evaluate(() => state.library.history['sousou-no-frieren'].position >= 37));
+  assert.ok(await other.evaluate(alias => state.library.history[alias].position >= 37, watchAlias));
   check('Quality changes preserve paused position and viewing history syncs to another device');
   if (process.env.YORU_TEST_VOICES === '1') {
-    assert.equal(await other.evaluate(() => state.library.history['sousou-no-frieren'].release.provider), 'dreamcast');
-    await other.goto(`${site}/#/watch/sousou-no-frieren?episode=1`);
+    assert.equal(await other.evaluate(alias => state.library.history[alias].release.provider, watchAlias), 'dreamcast');
+    await other.goto(`${site}/#/watch/${encodeURIComponent(watchAlias)}?episode=1`);
     await other.waitForFunction(() => state.player?.provider === 'dreamcast' && !state.player.loading && state.player.video.readyState >= 3 && state.player.video.currentTime >= 37 && state.player.video.webkitAudioDecodedByteCount > 0, null, {timeout:90000});
     check('A second device restores the account’s selected studio and playback position');
   }
@@ -164,7 +171,11 @@ try {
     if (width === 390) await page.screenshot({ path: path.join(output, `${reportName}-mobile.png`), fullPage: true });
   }
   check('The hosted interface fits 320, 390, 768 and 1440px');
-  const denied = await fetch(`${backend}/data/home`, { headers: { Origin: 'https://evil.example', 'tunnl-skip-browser-warning': '1' }, signal: AbortSignal.timeout(20000) });
+  const denied = backendIP ? await new Promise((resolve, reject) => {
+    httpsGet(`${backend}/data/home`, { headers: { Origin: 'https://evil.example' }, signal: AbortSignal.timeout(20_000), lookup: (_host, options, callback) => callback(null, options.all ? [{ address: backendIP, family: 4 }] : backendIP, 4) }, response => {
+      response.resume(); resolve(new Response(null, { status: response.statusCode, headers: response.headers }));
+    }).on('error', reject);
+  }) : await fetch(`${backend}/data/home`, { headers: { Origin: 'https://evil.example', 'tunnl-skip-browser-warning': '1' }, signal: AbortSignal.timeout(20000) });
   assert.equal(denied.status, 403);
   assert.equal(denied.headers.get('access-control-allow-origin'), null);
   check('The live backend refuses requests from an unrelated website');

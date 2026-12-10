@@ -19,6 +19,7 @@ const report = { checks: [], errors: [], startedAt: new Date().toISOString() };
 const requests = [];
 const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
 let outage = true;
+let releaseOutage = false;
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.woff2': 'font/woff2' };
@@ -38,6 +39,7 @@ await context.route(`${backend}/**`, async route => {
   }
   if (url.pathname.startsWith('/data/release/')) {
     const alias = url.pathname.split('/').at(-1);
+    if (releaseOutage && alias === base.alias) return route.fulfill({ status: 502, json: { error: 'AniLibria временно не отвечает.' } });
     return route.fulfill({ json: alias === anidub.alias ? anidub : alias === dream.alias ? dream : { ...base, episodes: [] } });
   }
   if (url.pathname.startsWith('/data/voices/')) {
@@ -116,6 +118,19 @@ try {
   assert.equal(requests.some(value => value === '/data/release/anidub-102'), true);
   assert.deepEqual(report.errors, []);
   check('Merged cards route to the chosen studio identity, and native AniDUB aliases are playable rather than treated as removed links');
+
+  releaseOutage = true;
+  await page.evaluate(() => state.releases.clear());
+  await page.evaluate(alias => navigate(`/anime/${alias}`), base.alias);
+  await page.locator('#detail-dialog [data-action=find-anime]').click();
+  await page.waitForFunction(() => state.view === 'catalog' && state.catalogSession?.independent && !document.querySelector('#detail-dialog').open);
+  assert.equal(await page.evaluate(() => parseRoute().params.get('q')), base.name);
+  await page.evaluate(alias => navigate(`/watch/${alias}?episode=1`), base.alias);
+  await page.locator('#main [data-action=find-anime]').click();
+  await page.waitForFunction(() => state.view === 'catalog' && state.catalogSession?.independent);
+  assert.equal(await page.evaluate(() => parseRoute().params.get('q')), base.name);
+  assert.deepEqual(report.errors, []);
+  check('Failed home and saved release links offer independent studio search from both details and playback');
   report.success = true;
 } catch (error) { report.success = false; report.error = error.stack; console.error(error); process.exitCode = 1; }
 finally {

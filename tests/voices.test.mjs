@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMaster, parseDreamEpisodes, parseAniDubEpisodes, titleKey, sameRelease, getVoiceOptions, getVoiceEpisode } from '../lib/voices.mjs';
+import { aniDubIdentity, parseMaster, parseDreamEpisodes, parseAniDubEpisodes, titleKey, sameRelease, getVoiceOptions, getVoiceEpisode } from '../lib/voices.mjs';
 import { createMediaRelay } from '../lib/media.mjs';
 
 const dream = 'https://play.dreamerscast.com/hls/fixture/master.m3u8';
@@ -22,6 +22,15 @@ test('keeps actual Dream Cast episode positions and rejects unrelated media', ()
   const html = `<script>let list = atob("${Buffer.from(list).toString('base64')}"); throw new Error('must not run');</script>`;
   assert.deepEqual(parseDreamEpisodes(html).map(e => e.number), [1, 3]);
   assert.deepEqual(parseDreamEpisodes('<script>arbitrary()</script>'), []);
+});
+
+test('AniDUB identity reads both release layouts and keeps the season outside its SEO title', () => {
+  const metadata = '<div class="fmeta fx-row"><a href="/xfsearch/year/2026/">2026</a>Аниме Ongoing</div>';
+  const html = `<meta property="og:title" content="История 2 сезон 10 серия смотреть бесплатно"><div class="fright fx-1"><h1>История</h1><h3>Fixture</h3><h4>Сезон 2, серии 10 из 24</h4>${metadata}<div class="fdesc"><h2>Описание смотреть онлайн</h2></div>`;
+  assert.deepEqual(aniDubIdentity(html), { name: 'История', english: 'Fixture', season: 2, year: 2026, type: 'ТВ', total: 24 });
+  assert.equal(sameRelease(aniDubIdentity(html), { name: 'История', english: 'Fixture', year: 2026, season: 1, type: 'ТВ' }), false);
+  const older = `<div class="fright fx-1"><h2>История / Fixture [12 из 12]</h2>${metadata}`;
+  assert.deepEqual(aniDubIdentity(older), { name: 'История', english: 'Fixture', season: 1, year: 2026, type: 'ТВ', total: 12 });
 });
 
 test('reads AniDUB JSON only with an explicitly identified AniDUB asset', () => {

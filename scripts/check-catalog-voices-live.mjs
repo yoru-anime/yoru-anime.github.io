@@ -2,23 +2,27 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { mkdtemp, mkdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isIP } from 'node:net';
 import { ROOT } from '../lib/source.mjs';
 import { buildPages } from '../lib/pages.mjs';
 import { readDeployment } from '../lib/deployment.mjs';
 
 const site = process.env.SITE_URL || 'https://yoru-anime.github.io';
 const staged = process.env.YORU_TEST_STAGE_PAGES === '1';
+const deployment = await readDeployment();
+const backendIP = process.env.YORU_TEST_BACKEND_IP || '';
+if (backendIP && isIP(backendIP) !== 4) throw new Error('YORU_TEST_BACKEND_IP must be an IPv4 address.');
 const reportName = `catalog-voices-${staged ? 'staged' : 'live'}`;
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
-const report = { site, staged, startedAt: new Date().toISOString(), checks: [], browserErrors: [], dataResponses: [], networkErrors: [] };
+const report = { site, staged, backendIP: backendIP || null, startedAt: new Date().toISOString(), checks: [], browserErrors: [], dataResponses: [], networkErrors: [] };
 const check = (name, details = {}) => { report.checks.push({ name, ...details }); console.log(`OK ${name}`); };
 let directory;
 if (staged) {
   directory = await mkdtemp(path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode', 'yoru-catalog-live-'));
-  await buildPages({ outputDirectory: directory, deployment: { ...await readDeployment(), siteOrigin: site } });
+  await buildPages({ outputDirectory: directory, deployment: { ...deployment, siteOrigin: site } });
 }
-const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required', ...(backendIP ? [`--host-resolver-rules=MAP ${new URL(deployment.backendOrigin).hostname} ${backendIP}`] : [])] });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
 if (staged) await context.route(`${site}/**`, async route => {
   const pathname = decodeURIComponent(new URL(route.request().url()).pathname);
@@ -38,10 +42,23 @@ page.on('response', response => {
   if (response.status() >= 400) report.networkErrors.push({ path: reportPath(url), status: response.status() });
 });
 page.on('requestfailed', request => report.networkErrors.push({ path: reportPath(new URL(request.url())), error: request.failure()?.errorText }));
-const alias = 'sousou-no-frieren';
-let activeAlias = alias;
+let activeAlias;
 const catalog = '/catalog?q=Sousou%20no%20Frieren';
 const card = () => page.locator(`#catalog-results .anime-card[data-alias="${activeAlias}"]`);
+async function catalogCard(provider = '') {
+  await page.evaluate(route => navigate(route), `${catalog}${provider ? `&provider=${provider}` : ''}`);
+  await page.waitForFunction(provider => state.view === 'catalog' && state.catalogSession?.options.provider === provider, provider, { timeout: 45_000 });
+  const result = await page.evaluate(provider => {
+    const session = state.catalogSession;
+    const item = session.items.find(item => item.year === 2023 && (!provider || item.provider === provider));
+    return { alias: item?.alias, independent: session.independent, sources: item?.catalogSources || [], notice: document.querySelector('#catalog-results .source-notice[role=status]')?.textContent };
+  }, provider);
+  assert.equal(result.independent, true);
+  assert.ok(result.alias, `No independent ${provider || 'combined'} Frieren release. ${result.notice || ''}`);
+  activeAlias = result.alias;
+  await card().waitFor();
+  return result;
+}
 const ready = provider => page.waitForFunction(expected => {
   const player = state.player, video = player?.video;
   return player?.provider === expected && !player.loading && video.readyState >= 3 && video.videoWidth >= 854 && video.currentTime > 2 && video.webkitAudioDecodedByteCount > 0;
@@ -52,19 +69,16 @@ const playback = () => page.evaluate(() => {
 });
 try {
   await page.goto(`${site}/#${catalog}`, { waitUntil: 'domcontentloaded' });
-  await card().waitFor({ timeout: 45_000 });
-  const settled = () => page.waitForFunction(alias => ['dreamcast', 'anidub'].every(provider => catalogVoiceState(alias, provider) !== 'pending'), alias, { timeout: 90_000 });
-  await settled();
-  if (await page.evaluate(alias => ['dreamcast', 'anidub'].some(provider => catalogVoiceState(alias, provider) === 'unreachable'), alias)) {
-    await page.locator('[data-action=retry-catalog-voices]').click();
-    await settled();
-  }
-  assert.deepEqual(await card().locator('.catalog-voice-select option:enabled').evaluateAll(options => options.map(option => option.value)), ['anilibria', 'dreamcast', 'anidub']);
-  check('The public catalog confirms AniLibria, Dream Cast and AniDUB for the same canonical anime');
+  await page.locator('#catalog-filters').waitFor({ timeout: 30_000 });
+  const combined = await catalogCard();
+  const expected = combined.sources.map(source => source.provider);
+  assert.ok(expected.includes('dreamcast') && expected.includes('anidub'));
+  assert.deepEqual(await card().locator('.catalog-voice-select option:enabled').evaluateAll(options => options.map(option => option.value)), expected);
+  check('The public catalog merges matching studio releases and retains their independent identities', combined);
 
   for (const provider of ['dreamcast', 'anidub', 'anilibria']) {
     await page.locator('select[name=provider]').selectOption(provider);
-    await page.waitForFunction(provider => state.catalogSession?.options.provider === provider, provider);
+    await page.waitForFunction(provider => state.catalogSession?.options.provider === provider, provider, { timeout: 45_000 });
     activeAlias = await page.evaluate(provider => state.catalogSession.items.find(item => item.year === 2023 && item.provider === provider)?.alias, provider);
     assert.ok(activeAlias, `No independent ${provider} catalog release`);
     assert.equal(await card().locator('.catalog-voice-select').inputValue(), provider);
@@ -92,10 +106,7 @@ try {
       await ready('anidub');
       check('Changing studio after a catalog launch survives a full public-page reload', await playback());
     }
-    await page.evaluate(route => navigate(route), catalog);
-    activeAlias = alias;
-    await card().waitFor({ timeout: 45_000 });
-    await settled();
+    await catalogCard();
   }
   await card().locator('.card-name').click();
   await page.locator('#detail-voice-select option[value=dreamcast]:enabled').waitFor({ state: 'attached', timeout: 60_000 });

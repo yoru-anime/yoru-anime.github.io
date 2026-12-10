@@ -93,13 +93,20 @@ test('independent AniDUB release verifies the page ID and requires an identified
     assert.ok(!url.hostname.includes('libria') && !url.hostname.includes('liberty'));
     if (url.hostname === 'www.anidub.com') {
       const id = url.searchParams.get('newsid');
-      return new Response(`<meta property="og:url" content="https://anidub.com/${id === '999002' ? id : '1'}-fixture.html"><meta property="og:title" content="Аниме / Anime Fixture [1 из 1] » AniDUB"><a href="/xfsearch/year/2026/">2026</a><iframe src="https://player.ladonyvesna2005.info/index.php?v=${asset}&playlist"></iframe>`);
+      return new Response(`<meta property="og:url" content="https://anidub.com/${id === '999002' ? id : '1'}-fixture.html"><meta property="og:title" content="Аниме 2 сезон 1 серия смотреть онлайн"><div class="fright fx-1"><h1>Аниме</h1><h3>Anime Fixture</h3><h4>Сезон 2, серии 1 из 12</h4><div class="fmeta"><a href="/xfsearch/year/2026/">2026</a>Аниме Ongoing</div><iframe src="https://player.ladonyvesna2005.info/index.php?v=${asset}&playlist"></iframe>`);
     }
     return new Response(`window.PLAYER_CONTEXT = ${JSON.stringify({ episodes: [{ label: '1 серия', link: asset }] })};\n{"asset_name":"Anime.AniDub.com.mp4"}`);
   });
   const release = await getRelease('anidub-999002');
   assert.equal(release.provider, 'anidub');
+  assert.equal(release.name, 'Аниме');
+  assert.equal(release.english, 'Anime Fixture');
+  assert.equal(release.season, 2);
+  assert.equal(release.total, 12);
   assert.deepEqual(release.episodes.map(item => item.number), [1]);
-  assert.deepEqual((await getVoiceOptions(release, 'anidub')).voices[0].episodes, [1]);
+  const contexts = createVoiceContext('fixture');
+  const context = contexts.read(contexts.issue(release).voiceContext, release.alias);
+  assert.equal(context.season, 2);
+  assert.deepEqual((await getVoiceOptions(context, 'anidub')).voices[0].episodes, [1]);
   await assert.rejects(() => getRelease('anidub-999003'), error => error.status === 404);
 });

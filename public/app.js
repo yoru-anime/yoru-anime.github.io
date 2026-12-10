@@ -236,8 +236,12 @@ function pageLoading(text = 'Открываем новую историю…') {
   return `<div class="page-loading"><span class="spinner"></span><p>${escapeHTML(text)}</p></div>`;
 }
 
-function emptyState(title, text, symbol = 'search', action = 'catalog', button = 'Открыть каталог') {
-  return `<div class="empty-state"><span class="empty-icon">${icon(symbol)}</span><h2>${escapeHTML(title)}</h2><p>${escapeHTML(text)}</p>${action ? `<button class="button primary" type="button" data-action="${action}">${escapeHTML(button)}${icon('arrow-right')}</button>` : ''}</div>`;
+function emptyState(title, text, symbol = 'search', action = 'catalog', button = 'Открыть каталог', extraAction = '') {
+  return `<div class="empty-state"><span class="empty-icon">${icon(symbol)}</span><h2>${escapeHTML(title)}</h2><p>${escapeHTML(text)}</p>${action ? `<button class="button primary" type="button" data-action="${action}">${escapeHTML(button)}${icon('arrow-right')}</button>` : ''}${extraAction}</div>`;
+}
+
+function findOtherStudios(alias) {
+  return state.items.get(alias)?.name ? `<button class="button secondary" type="button" data-action="find-anime" data-alias="${escapeHTML(alias)}">${icon('search')}Найти у других студий</button>` : '';
 }
 
 function catalogVoiceState(alias, provider, at = state.catalogSession?.startedAt || Date.now()) {
@@ -535,7 +539,7 @@ async function openDetail(alias) {
     $('.dialog-close', detailDialog)?.focus({ preventScroll: true });
   } catch (error) {
     if (requestId !== state.detailId || !detailDialog.open) return;
-    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${emptyState('История пока недоступна', error.message, 'refresh', 'retry-detail', 'Попробовать ещё раз')}`;
+    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${emptyState('История пока недоступна', error.message, 'refresh', 'retry-detail', 'Попробовать ещё раз', findOtherStudios(alias))}`;
   }
 }
 
@@ -643,7 +647,7 @@ async function renderWatch(alias, params, requestId) {
     else state.player.awaitingVoice = true;
     loadPlayerVoices(state.player, preferred);
   } catch (error) {
-    if (requestId === state.routeId) main.innerHTML = emptyState('Серия немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз');
+    if (requestId === state.routeId) main.innerHTML = emptyState('Серия немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз', findOtherStudios(alias));
   }
 }
 
