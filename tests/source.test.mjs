@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stringify } from 'devalue';
-import { parsePage, extractCatalog, extractRelease, cached, getRelease } from '../lib/source.mjs';
+import { parsePage, extractCatalog, extractRelease, cached, getRelease, fetchPage } from '../lib/source.mjs';
 
 class Reactive {
   constructor(value) { this.value = value; }
@@ -20,6 +20,32 @@ test('reads server-rendered Nuxt data without running scripts', () => {
 test('reports changed upstream pages instead of inventing catalog data', () => {
   assert.throws(() => extractCatalog('<html>Service unavailable</html>'), /Источник изменил/);
   assert.throws(() => extractCatalog(html({ data: {} })), /Не удалось прочитать каталог/);
+});
+
+test('public source follows only trusted anime redirects and bounds redirect loops', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (value, options) => {
+    const url = new URL(value); calls.push(url.href);
+    assert.equal(options.redirect, 'manual');
+    if (url.hostname === 'www.aniliberty.top') return new Response(null, { status: 302, headers: { location: 'https://aniliberty.top/anime/catalog' } });
+    return new Response('verified public HTML');
+  });
+  assert.equal(await fetchPage('/anime/catalog'), 'verified public HTML');
+  assert.equal(calls.length, 2);
+  calls.length = 0;
+  t.mock.method(globalThis, 'fetch', async value => {
+    calls.push(new URL(value).href);
+    return new Response(null, { status: 302, headers: { location: 'https://evil.example/anime/catalog' } });
+  });
+  await assert.rejects(() => fetchPage('/anime/catalog'), /временно не отвечает/);
+  assert.equal(calls.some(url => url.includes('evil.example')), false);
+  calls.length = 0;
+  t.mock.method(globalThis, 'fetch', async value => {
+    calls.push(new URL(value).href);
+    return new Response(null, { status: 302, headers: { location: '/anime/catalog' } });
+  });
+  await assert.rejects(() => fetchPage('/anime/catalog'), /временно не отвечает/);
+  assert.equal(calls.length, 12);
 });
 
 test('normalizes catalog posters, genres and completed series', () => {

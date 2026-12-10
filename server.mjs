@@ -7,7 +7,8 @@ import { randomBytes, createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { ROOT, getCatalog, getRelease, SourceError } from './lib/source.mjs';
+import { ROOT, SourceError } from './lib/source.mjs';
+import { getCatalog, getRelease } from './lib/catalog.mjs';
 import { createMediaRelay, normalizeByteRange } from './lib/media.mjs';
 import { createAdmission } from './lib/admission.mjs';
 import { readTextLimited } from './lib/response-body.mjs';
@@ -57,8 +58,9 @@ function json(res, status, data, req, options = {}) {
 }
 
 function forClient(release) {
+  const { studioEpisodes, ...publicRelease } = release;
   return {
-    ...release,
+    ...publicRelease,
     ...voiceContexts.issue(release),
     episodes: release.episodes.map(episode => ({
       ...episode,
@@ -72,7 +74,7 @@ export async function handleRequest(req, res) {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' ${page.scriptHash}; style-src 'self' ${page.styleHash}; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' ${page.scriptHash}; style-src 'self' ${page.styleHash}; img-src 'self' https://cdn.anilibria.top https://cdn.aniliberty.top https://cache.dreamerscast.com https://anidub.com https://www.anidub.com data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
   try {
     if (hosted) {
       const denied = hosted.check(req);
@@ -145,7 +147,7 @@ export async function handleRequest(req, res) {
     if (voiceRoute) {
       const provider = voiceRoute[2] || url.searchParams.get('provider');
       if (provider === 'studioband') return json(res, 410, { error: 'Студийная Банда больше не доступна в YORU. Выбери AniLibria, Dream Cast или AniDUB.' }, req);
-      if (provider !== null && (!Object.hasOwn(VOICES, provider) || provider === 'anilibria')) throw new SourceError('Неизвестная студия озвучки.', 400);
+      if (provider !== null && !Object.hasOwn(VOICES, provider)) throw new SourceError('Неизвестная студия озвучки.', 400);
       const context = voiceContexts.read(url.searchParams.get('context'), voiceRoute[1]);
       const release = context && provider ? context : await getRelease(voiceRoute[1]);
       if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release, provider), req);
@@ -155,7 +157,7 @@ export async function handleRequest(req, res) {
 
     if (url.pathname.startsWith('/data/release/')) {
       const alias = decodeURIComponent(url.pathname.slice('/data/release/'.length));
-      if (/^(?:anidub|animevost)-/.test(alias)) return json(res, 410, { error: 'Эта озвучка больше не доступна в YORU. Найди аниме в каталоге AniLibria.' });
+      if (/^(?:anidub|animevost)-/.test(alias) && !/^anidub-[1-9]\d{0,6}$/.test(alias)) return json(res, 410, { error: 'Этот старый адрес больше не доступен. Найди аниме в общем каталоге.' });
       const refresh = url.searchParams.get('refresh') === '1';
       const release = await getRelease(alias, { refresh });
       return json(res, 200, forClient(release), req, { vercelCache: refresh ? '' : 'public, s-maxage=120, stale-while-revalidate=600, stale-if-error=600' });

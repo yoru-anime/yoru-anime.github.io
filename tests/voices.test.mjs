@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMaster, parseDreamEpisodes, parseAniDubEpisodes, titleKey, getVoiceOptions, getVoiceEpisode } from '../lib/voices.mjs';
+import { parseMaster, parseDreamEpisodes, parseAniDubEpisodes, titleKey, sameRelease, getVoiceOptions, getVoiceEpisode } from '../lib/voices.mjs';
 import { createMediaRelay } from '../lib/media.mjs';
 
 const dream = 'https://play.dreamerscast.com/hls/fixture/master.m3u8';
@@ -10,6 +10,11 @@ test('matches spelling differences without merging distinct seasons or specials'
   assert.equal(titleKey('Всё &amp; вся'), titleKey('Все & вся'));
   assert.notEqual(titleKey('Sousou no Frieren'), titleKey('Sousou no Frieren 2'));
   assert.notEqual(titleKey('Jujutsu Kaisen 0'), titleKey('Jujutsu Kaisen'));
+  const release = { name: 'История', english: 'Fixture', year: 2026, type: 'ТВ' };
+  assert.equal(sameRelease(release, { ...release, english: 'Fixture 2' }), false);
+  assert.equal(sameRelease(release, { ...release, type: 'Фильм' }), false);
+  assert.equal(sameRelease(release, { ...release, year: 2025 }), false);
+  assert.equal(sameRelease(release, { ...release, name: 'Другой перевод' }), true);
 });
 
 test('keeps actual Dream Cast episode positions and rejects unrelated media', () => {

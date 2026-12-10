@@ -39,8 +39,9 @@ page.on('response', response => {
 });
 page.on('requestfailed', request => report.networkErrors.push({ path: reportPath(new URL(request.url())), error: request.failure()?.errorText }));
 const alias = 'sousou-no-frieren';
+let activeAlias = alias;
 const catalog = '/catalog?q=Sousou%20no%20Frieren';
-const card = () => page.locator(`#catalog-results .anime-card[data-alias="${alias}"]`);
+const card = () => page.locator(`#catalog-results .anime-card[data-alias="${activeAlias}"]`);
 const ready = provider => page.waitForFunction(expected => {
   const player = state.player, video = player?.video;
   return player?.provider === expected && !player.loading && video.readyState >= 3 && video.videoWidth >= 854 && video.currentTime > 2 && video.webkitAudioDecodedByteCount > 0;
@@ -64,6 +65,8 @@ try {
   for (const provider of ['dreamcast', 'anidub', 'anilibria']) {
     await page.locator('select[name=provider]').selectOption(provider);
     await page.waitForFunction(provider => state.catalogSession?.options.provider === provider, provider);
+    activeAlias = await page.evaluate(provider => state.catalogSession.items.find(item => item.year === 2023 && item.provider === provider)?.alias, provider);
+    assert.ok(activeAlias, `No independent ${provider} catalog release`);
     assert.equal(await card().locator('.catalog-voice-select').inputValue(), provider);
     assert.equal(await card().locator('.catalog-watch').isEnabled(), true);
     assert.match(page.url(), /q=Sousou/);
@@ -90,6 +93,7 @@ try {
       check('Changing studio after a catalog launch survives a full public-page reload', await playback());
     }
     await page.evaluate(route => navigate(route), catalog);
+    activeAlias = alias;
     await card().waitFor({ timeout: 45_000 });
     await settled();
   }

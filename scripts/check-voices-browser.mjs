@@ -24,7 +24,7 @@ try {
     });
   }
   browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU', ignoreHTTPSErrors: !live });
   page = await context.newPage();
   page.on('pageerror', error => report.browserErrors.push(error.message));
   await page.goto(`${base}/#/watch/sousou-no-frieren?episode=1`, { waitUntil: 'domcontentloaded' });
