@@ -29,8 +29,8 @@ function watchMarkup(release) {
     <section class="watch-main" aria-label="Видеоплеер YORU">
       <div class="player-frame is-paused" tabindex="0" aria-label="Плеер. Пробел — пауза, стрелки — перемотка">
         <div class="player-viewport">
-        <video id="anime-video" playsinline preload="metadata" aria-label="Аниме в озвучке AniLibria"></video>
-        <div class="player-topline"><span class="player-wordmark">yoru<span>.</span></span><div class="player-context"><span id="player-voice-label">AniLibria</span><span class="player-context-divider">/</span><span id="player-episode-label"></span><button class="player-control player-settings-toggle" type="button" data-action="player-settings" aria-label="Качество и озвучка" aria-expanded="false" aria-controls="player-settings" title="Качество и озвучка">${icon('settings')}</button></div></div>
+        <video id="anime-video" playsinline preload="metadata" aria-label="Аниме в озвучке ${escapeHTML(release.voice || 'AniLibria')}"></video>
+        <div class="player-topline"><span class="player-wordmark">yoru<span>.</span></span><div class="player-context"><span id="player-voice-label">${escapeHTML(release.voice || 'AniLibria')}</span><span class="player-context-divider">/</span><span id="player-episode-label"></span><button class="player-control player-settings-toggle" type="button" data-action="player-settings" aria-label="Качество и озвучка" aria-expanded="false" aria-controls="player-settings" title="Качество и озвучка">${icon('settings')}</button></div></div>
         <div class="player-settings" id="player-settings" hidden><p>Твой просмотр</p><label>Качество<select id="fullscreen-quality" aria-label="Качество видео в плеере"></select></label><label>Озвучка<select id="fullscreen-voice" aria-label="Студия озвучки в плеере"></select></label><small>Настройки применяются без выхода из полного экрана</small></div>
         <button class="player-big-play" type="button" data-action="player-play" aria-label="Воспроизвести">${icon('play')}</button>
         <span class="player-feedback" id="player-feedback" role="status" aria-live="polite"></span>
@@ -52,8 +52,8 @@ function watchMarkup(release) {
         </div>
         </div>
       </div>
-      <div class="player-toolbar"><label class="voice-label">${icon('headphones')}<span>Озвучка</span><select class="quality-select voice-select" id="voice-select" aria-label="Студия озвучки"><option value="anilibria">AniLibria</option></select></label><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
-      <p class="voice-status is-checking" id="voice-status" role="status">Ищем озвучки Dream Cast и AniDUB…</p>
+      <div class="player-toolbar"><label class="voice-label">${icon('headphones')}<span>Озвучка</span><select class="quality-select voice-select" id="voice-select" aria-label="Студия озвучки"><option value="${escapeHTML(release.provider || 'anilibria')}">${escapeHTML(release.voice || 'AniLibria')}</option></select></label><label class="quality-label">Качество<select class="quality-select" id="quality-select" aria-label="Качество видео"></select></label></div>
+      <p class="voice-status is-checking" id="voice-status" role="status">Проверяем остальные озвучки…</p>
       <h1 class="player-title">${escapeHTML(release.name)}</h1><p class="episode-subtitle" id="episode-subtitle"></p>
       <div class="watch-actions">
         <button class="button secondary" type="button" data-action="previous-episode" id="previous-episode">${icon('chevron-left')}Предыдущая</button>
@@ -72,8 +72,7 @@ const VOICE_LABELS = { anilibria: 'AniLibria', dreamcast: 'Dream Cast', anidub: 
 
 function voiceEpisodes(player = state.player) {
   if (!player) return [];
-  if (player.provider === 'anilibria') return player.release.episodes.filter(episodeAvailable);
-  const numbers = player.voices?.voices.find(voice => voice.provider === player.provider)?.episodes || [];
+  const numbers = player.voices?.voices.find(voice => voice.provider === player.provider)?.episodes || (player.provider === (player.release.provider || 'anilibria') ? player.release.episodes.filter(episodeAvailable).map(episode => episode.number) : []);
   return player.release.episodes.filter(episode => numbers.includes(episode.number));
 }
 
@@ -83,7 +82,7 @@ function paintVoices(player) {
   const current = player.episode.number;
   select.innerHTML = Object.entries(VOICE_LABELS).map(([provider, label]) => {
     const voice = player.voices?.voices.find(item => item.provider === provider);
-    const available = provider === 'anilibria' ? episodeAvailable(player.release.episodes.find(e => e.number === current)) : voice?.episodes.includes(current);
+    const available = voice?.episodes.includes(current) || provider === (player.release.provider || 'anilibria') && episodeAvailable(player.release.episodes.find(e => e.number === current));
     const unavailable = player.voices?.unavailable.find(item => item.provider === provider);
     const note = available ? '' : player.voices?.pending?.includes(provider) || !player.voices ? ' · ищем…' : unavailable?.reason === 'unreachable' ? ' · источник не отвечает' : voice ? ' · нет этой серии' : ' · не найдена';
     return `<option value="${provider}"${provider === player.provider ? ' selected' : ''}${!available ? ' disabled' : ''}>${escapeHTML(label + note)}</option>`;
@@ -103,9 +102,10 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
   const lookup = player.voiceLookup = (player.voiceLookup || 0) + 1;
   player.voiceRequest?.abort();
   const controller = player.voiceRequest = new AbortController();
-  const providers = Object.keys(VOICE_LABELS).filter(provider => provider !== 'anilibria');
+  const primary = player.release.provider || 'anilibria';
+  const providers = Object.keys(VOICE_LABELS).filter(provider => provider !== primary);
   const output = $('#voice-status');
-  player.voices ||= { voices: [{ provider: 'anilibria', voice: VOICE_LABELS.anilibria, episodes: player.release.episodes.filter(episodeAvailable).map(episode => episode.number) }], unavailable: [] };
+  player.voices ||= { voices: player.release.episodes.some(episodeAvailable) ? [{ provider: primary, voice: VOICE_LABELS[primary], episodes: player.release.episodes.filter(episodeAvailable).map(episode => episode.number) }] : [], unavailable: [] };
   player.voices.pending = [...providers];
   const current = () => state.player === player && player.voiceLookup === lookup && !controller.signal.aborted;
   const paint = () => {
@@ -113,7 +113,7 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
     paintVoices(player);
     const result = player.voices;
     output.classList.toggle('is-checking', result.pending.length > 0);
-    output.textContent = result.pending.length ? `Доступно студий: ${result.voices.length}. Проверяем остальные…` : result.voices.length > 1 ? `Доступно студий: ${result.voices.length}. Выбирай озвучку в своём ритме.` : 'Для этого аниме пока найдена озвучка AniLibria.';
+    output.textContent = result.pending.length ? `Доступно студий: ${result.voices.length}. Проверяем остальные…` : result.voices.length > 1 ? `Доступно студий: ${result.voices.length}. Выбирай озвучку в своём ритме.` : result.voices.length ? `Для этого аниме пока найдена озвучка ${VOICE_LABELS[result.voices[0].provider]}.` : 'Доступных серий пока не найдено.';
     if (!result.pending.length && result.unavailable.some(item => item.reason === 'unreachable')) {
       output.append(' Часть источников не ответила.');
       const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.action = 'retry-voices'; retry.textContent = 'Проверить ещё раз'; output.append(' ', retry);
@@ -128,7 +128,18 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
       voice = result.voices.find(item => item.provider === provider);
       player.voices.voices = player.voices.voices.filter(item => item.provider !== provider);
       player.voices.unavailable = player.voices.unavailable.filter(item => item.provider !== provider);
-      if (voice) player.voices.voices.push(voice);
+      if (voice) {
+        player.voices.voices.push(voice);
+        for (const number of voice.episodes) if (!player.release.episodes.some(episode => episode.number === number)) {
+          player.release.episodes.push({ number, name: `Серия ${number}`, duration: (player.release.duration || 24) * 60, sources: {} });
+          const button = document.createElement('button'); button.className = 'playlist-episode'; button.type = 'button'; button.dataset.action = 'episode'; button.dataset.episode = number; button.setAttribute('aria-label', `Серия ${number}`);
+          button.innerHTML = `<span class="playlist-index">${number}</span><span class="playlist-copy"><strong>Серия ${number}</strong></span>`;
+          const before = $$('.playlist-episode').find(item => Number(item.dataset.episode) > number);
+          $('.playlist-scroll').insertBefore(button, before || null);
+        }
+        player.release.episodes.sort((a, b) => a.number - b.number);
+        $('.playlist-head > span').textContent = player.release.episodes.length;
+      }
       else player.voices.unavailable.push(result.unavailable.find(item => item.provider === provider) || { provider, reason: 'not-found' });
     } catch {
       if (!current()) return;
@@ -138,11 +149,16 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
     if (!current()) return;
     player.voices.pending = player.voices.pending.filter(item => item !== provider);
     paint();
-    if (provider !== preferred || !player.awaitingVoice || player.voiceChanged) return;
-    if (voice?.episodes.includes(player.episode.number)) await selectEpisode(player.episode.number, { provider, ...player.playback });
-    else {
-      toast(`${VOICE_LABELS[preferred]} сейчас недоступна для этой серии. Выбрана AniLibria.`);
-      await selectEpisode(player.episode.number, { provider: 'anilibria', ...player.playback });
+    if (!player.awaitingVoice || player.voiceChanged || player.voices.pending.includes(preferred)) return;
+    const number = player.requestedEpisode || player.episode?.number || 1;
+    const selected = player.voices.voices.find(item => item.provider === preferred && item.episodes.includes(number)) || player.voices.voices.find(item => item.episodes.includes(number));
+    if (selected) {
+      if (selected.provider !== preferred) toast(`${VOICE_LABELS[preferred]} сейчас недоступна для этой серии. Выбрана ${VOICE_LABELS[selected.provider]}.`);
+      await selectEpisode(number, { provider: selected.provider, ...player.playback });
+    } else if (!player.voices.pending.length) {
+      const first = player.voices.voices.find(item => item.episodes.length);
+      if (first) await selectEpisode(first.episodes[0], { provider: first.provider, ...player.playback });
+      else { player.awaitingVoice = false; showPlayerError('Доступных серий пока нет. Попробуй позже или открой страницу источника.'); }
     }
   }));
 }
@@ -150,7 +166,7 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
 async function switchVoice(provider) {
   const player = state.player;
   if (!player?.episode || provider === player.provider && !player.awaitingVoice) return;
-  if (provider === 'anilibria' ? !episodeAvailable(player.release.episodes.find(e => e.number === player.episode.number)) : !player.voices?.voices.some(voice => voice.provider === provider && voice.episodes.includes(player.episode.number))) return;
+  if (!player.voices?.voices.some(voice => voice.provider === provider && voice.episodes.includes(player.episode.number))) return;
   const resume = player.loading ? player.playback?.resume || 0 : player.video.currentTime;
   const playing = player.loading ? player.playback?.playing ?? true : !player.video.paused;
   const selected = await selectEpisode(player.episode.number, { provider, resume, playing });
