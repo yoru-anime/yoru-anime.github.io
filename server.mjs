@@ -244,7 +244,7 @@ export async function handleRequest(req, res) {
     if (res.headersSent) return res.destroy();
     if (!(error instanceof SourceError) && !(error instanceof AccountError)) console.error(error.message);
     if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
-    json(res, error.status || 502, { error: error instanceof SourceError || error instanceof AccountError ? error.message : 'Не удалось загрузить данные. Попробуйте ещё раз.' });
+    json(res, error.status || 502, { error: error instanceof SourceError || error instanceof AccountError ? error.message : 'Не удалось загрузить данные. Попробуйте ещё раз.', ...(error instanceof SourceError && error.sourceFailures ? { sourceFailures: error.sourceFailures } : {}) });
   }
 }
 
