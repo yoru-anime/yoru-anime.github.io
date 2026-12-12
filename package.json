@@ -24,6 +24,7 @@
     "test:catalog-voices-browser": "node scripts/check-catalog-voices-browser.mjs",
     "test:catalog-voices-live": "node scripts/check-catalog-voices-live.mjs",
     "test:multisource-browser": "node scripts/check-multisource-browser.mjs",
+    "test:release-recovery-live": "node scripts/check-release-recovery-live.mjs",
     "test:pages-browser": "node scripts/check-pages-browser.mjs",
     "test:tunnel-video": "node scripts/check-tunnel-video.mjs"
   },

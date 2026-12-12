@@ -10,7 +10,7 @@ const backend = 'https://backend.example';
 const directory = await mkdtemp(path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode', 'yoru-multisource-'));
 await buildPages({ outputDirectory: directory, deployment: { siteOrigin: site, backendOrigin: backend } });
 const home = JSON.parse(await readFile(path.join(ROOT, 'data', 'home.json'), 'utf8'));
-const base = { ...home.popular[0], members: [], description: 'Проверка независимого каталога.' };
+const base = { ...home.popular[0], animeId: 52991, members: [], description: 'Проверка независимого каталога.' };
 const dream = { ...base, alias: 'dreamcast-101', provider: 'dreamcast', voice: 'Dream Cast', name: 'Отдельная история Dream Cast', episodes: [1, 2].map(number => ({ number, name: `Серия ${number}`, duration: 1440, sources: {}, available: true })) };
 const anidub = { ...base, alias: 'anidub-102', provider: 'anidub', voice: 'AniDUB', name: 'Отдельная история AniDUB', episodes: [1, 2].map(number => ({ number, name: `Серия ${number}`, duration: 1440, sources: {}, available: true })) };
 const merged = { ...base, catalogSources: [{ provider: 'anilibria', alias: base.alias }, { provider: 'dreamcast', alias: dream.alias }] };
@@ -20,6 +20,8 @@ const requests = [];
 const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
 let outage = true;
 let releaseOutage = false;
+let recoveryMode = '';
+const recoveryGate = Promise.withResolvers();
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.woff2': 'font/woff2' };
@@ -35,6 +37,18 @@ await context.route(`${backend}/**`, async route => {
   if (url.pathname === '/account/me') return route.fulfill({ json: { user: null } });
   if (url.pathname === '/data/catalog') {
     const provider = url.searchParams.get('provider');
+    if (releaseOutage && url.searchParams.get('search') === base.english) {
+      if (provider === 'dreamcast' && recoveryMode === 'delayed') await recoveryGate.promise;
+      if (provider === 'anidub') return route.fulfill({ status: 502, json: { error: 'AniDUB временно не отвечает.' } });
+      return route.fulfill({ json: { items: [
+        { ...dream, ...base, alias: dream.alias, provider: 'dreamcast', voice: 'Dream Cast' },
+        { ...base, alias: 'dreamcast-201', provider: 'dreamcast', season: 2 },
+        { ...base, alias: 'dreamcast-202', provider: 'dreamcast', type: 'Фильм' },
+        { ...base, alias: 'dreamcast-203', provider: 'dreamcast', year: base.year + 1 },
+        { ...base, alias: 'dreamcast-204', provider: 'dreamcast', animeId: base.animeId + 1 },
+        { ...base, alias: 'anidub-205', provider: 'dreamcast' },
+      ], sources: [] } });
+    }
     return route.fulfill({ json: { items: provider ? items.filter(item => item.provider === provider) : items, total: 65, pages: 3, totalApproximate: true, independent: true, sources: Object.entries({ anilibria: 'AniLibria', dreamcast: 'Dream Cast', anidub: 'AniDUB' }).map(([provider, voice]) => ({ provider, voice, status: outage && provider === 'anilibria' ? 'unreachable' : 'available' })) } });
   }
   if (url.pathname.startsWith('/data/release/')) {
@@ -120,7 +134,50 @@ try {
   check('Merged cards route to the chosen studio identity, and native AniDUB aliases are playable rather than treated as removed links');
 
   releaseOutage = true;
-  await page.evaluate(() => state.releases.clear());
+  await page.evaluate(alias => {
+    state.releases.clear();
+    const { catalogSources, ...item } = state.items.get(alias);
+    state.items.set(alias, item);
+  }, base.alias);
+  await page.evaluate(alias => navigate(`/anime/${alias}`), base.alias);
+  await page.locator('#detail-dialog .release-alternative').first().waitFor();
+  assert.equal(await page.locator('#detail-dialog .release-alternative').count(), 1);
+  assert.equal(await page.locator('#detail-dialog .detail-copy h2').innerText(), base.name);
+  assert.match(await page.locator('#detail-dialog .release-alternative').getAttribute('href'), /anime\/dreamcast-101\?voice=dreamcast/);
+  assert.equal(await page.evaluate(alias => state.releases.has(alias), base.alias), false);
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    assert.equal(await page.evaluate(() => { const dialog = document.querySelector('#detail-dialog'); return dialog.scrollWidth > dialog.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth + 1 || [...dialog.querySelectorAll('.release-alternative')].some(button => button.scrollWidth > button.clientWidth + 1); }), false);
+  }
+  await page.locator('#detail-dialog .release-alternative').click();
+  await page.waitForFunction(() => document.querySelector('#detail-voice-select') && state.releases.has('dreamcast-101'));
+  await page.locator('#detail-dialog .episode-number[data-episode="2"]').click();
+  await page.waitForFunction(() => state.player?.release.alias === 'dreamcast-101' && state.player?.episode?.number === 2 && state.player.hls?.url.endsWith('/media/dreamcast-2'));
+  check('A failed release keeps its title and finds a matching studio independently, then verifies its release and episode for playback');
+
+  await page.evaluate(alias => navigate(`/watch/${alias}?episode=2`), base.alias);
+  await page.locator('#main .release-alternative').first().waitFor();
+  assert.equal(await page.locator('#main .release-alternative').count(), 1);
+  assert.match(await page.locator('#main .release-alternative').getAttribute('href'), /watch\/dreamcast-101\?episode=2&voice=dreamcast/);
+  await page.locator('#main .release-alternative').click();
+  await page.waitForFunction(() => state.player?.release.alias === 'dreamcast-101' && state.player?.episode?.number === 2 && state.player.hls?.url.endsWith('/media/dreamcast-2'));
+  check('Playback recovery preserves the requested episode and excludes other seasons, years, types, conflicting IDs and invalid studio aliases');
+
+  recoveryMode = 'delayed';
+  const delayedRequest = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/data/catalog' && url.searchParams.get('search') === base.english && url.searchParams.get('provider') === 'dreamcast';
+  }, { timeout: 15000 });
+  await page.evaluate(alias => navigate(`/anime/${alias}`), base.alias);
+  await delayedRequest;
+  await page.locator('#detail-dialog [data-action=close-detail]').click();
+  await page.waitForFunction(() => !document.querySelector('#detail-dialog').open);
+  recoveryGate.resolve();
+  await page.waitForFunction(() => state.releaseRecoveryController.signal.aborted);
+  assert.equal(await page.locator('#main .release-alternative').count(), 0);
+  recoveryMode = '';
+  check('Closing or leaving a failed release cancels alternative discovery without replacing the next page');
+
   await page.evaluate(alias => navigate(`/anime/${alias}`), base.alias);
   await page.locator('#detail-dialog [data-action=find-anime]').click();
   await page.waitForFunction(() => state.view === 'catalog' && state.catalogSession?.independent && !document.querySelector('#detail-dialog').open);
@@ -134,6 +191,7 @@ try {
   report.success = true;
 } catch (error) { report.success = false; report.error = error.stack; console.error(error); process.exitCode = 1; }
 finally {
+  recoveryGate.resolve();
   await mkdir(path.join(ROOT, 'verification'), { recursive: true });
   await page.screenshot({ path: path.join(ROOT, 'verification', 'multisource-browser.png'), fullPage: true }).catch(() => {});
   await browser.close(); report.finishedAt = new Date().toISOString();

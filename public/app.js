@@ -64,6 +64,7 @@ const state = {
   catalogSession: null,
   catalogSelections: new Map(),
   detailVoiceController: null,
+  releaseRecoveryController: null,
   routeId: 0,
   detailId: 0,
   view: '',
@@ -242,6 +243,81 @@ function emptyState(title, text, symbol = 'search', action = 'catalog', button =
 
 function findOtherStudios(alias) {
   return state.items.get(alias)?.name ? `<button class="button secondary" type="button" data-action="find-anime" data-alias="${escapeHTML(alias)}">${icon('search')}Найти у других студий</button>` : '';
+}
+
+const releaseTitleKey = value => String(value || '').normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/\[[^\]]*\]/g, '').replace(/(?:\b(?:season|tv)\s*|сезон\s*)(\d+)/gi, '$1').replace(/[^\p{L}\p{N}]/gu, '');
+const releaseSeasonNumber = item => Number(item.season) || Number(`${item.english || ''} ${item.name || ''}`.match(/(?:season\s*|сезон\s*)(\d+)|(\d+)(?:nd|rd|th)?\s+(?:season|сезон)/i)?.slice(1).find(Boolean)) || Number(item.english?.match(/\s([2-9]\d?)$/)?.[1]) || 1;
+const releaseTypeKey = value => /фильм|movie/i.test(value || '') ? 'Фильм' : /ova/i.test(value || '') ? 'OVA' : /ona/i.test(value || '') ? 'ONA' : 'ТВ';
+
+function matchingCatalogRelease(original, candidate, provider) {
+  if (candidate.provider !== provider || !original.year || original.year !== candidate.year || original.animeId && candidate.animeId && original.animeId !== candidate.animeId) return false;
+  if (releaseSeasonNumber(original) !== releaseSeasonNumber(candidate) || original.type && candidate.type && releaseTypeKey(original.type) !== releaseTypeKey(candidate.type)) return false;
+  const validAlias = provider === 'anilibria' ? /^[a-z0-9][a-z0-9-]{0,179}$/i.test(candidate.alias) && !/^(?:dreamcast|anidub|animevost)-/.test(candidate.alias) : new RegExp(`^${provider}-[1-9]\\d{0,6}$`).test(candidate.alias);
+  const titles = [original.name, original.english].filter(Boolean).map(releaseTitleKey);
+  return validAlias && [candidate.name, candidate.english].filter(Boolean).some(title => titles.includes(releaseTitleKey(title)));
+}
+
+function renderReleaseRecovery(target, alias, error, { watch = false, episode, current } = {}) {
+  state.releaseRecoveryController?.abort();
+  const controller = state.releaseRecoveryController = new AbortController();
+  const active = () => !controller.signal.aborted && current();
+  const item = state.items.get(alias);
+  const close = watch ? '' : `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>`;
+  const retry = `<button class="button secondary" type="button" data-action="${watch ? 'retry-route' : 'retry-detail'}">${icon('refresh')}Повторить загрузку</button>`;
+  if (!item?.name) {
+    target.innerHTML = `${close}${emptyState('Не удалось открыть аниме', error.message, 'refresh', watch ? 'retry-route' : 'retry-detail', 'Попробовать ещё раз')}`;
+    return;
+  }
+  const provider = Object.hasOwn(CATALOG_VOICE_LABELS, item.provider) ? item.provider : 'anilibria';
+  document.title = `${item.name} — YORU`;
+  if (!watch) target.setAttribute('aria-label', item.name);
+  target.innerHTML = `${close}<div class="release-recovery"><div class="detail-hero"><div class="detail-layout">
+    <img class="detail-poster" src="${escapeHTML(item.poster || '/assets/favicon.svg')}" alt="${escapeHTML(item.name)}"><div class="detail-copy">
+    <span class="eyebrow">${icon('headphones')}ОЗВУЧКА ${escapeHTML(CATALOG_VOICE_LABELS[provider])}</span><h2>${escapeHTML(item.name)}</h2><p class="english-name">${escapeHTML(item.english)}</p>
+    <div class="detail-meta"><span>${escapeHTML(item.year || '')}</span><span>${escapeHTML(item.type)}</span><span>Сезон ${escapeHTML(releaseSeasonNumber(item))}</span></div>
+    <p class="source-notice" role="status">${escapeHTML(error.message)}</p><div class="detail-actions">${retry}${findOtherStudios(alias)}</div></div></div>
+    ${item.description ? `<p class="detail-description">${escapeHTML(item.description)}</p>` : ''}</div>
+    <section class="detail-episodes"><div class="detail-episodes-heading"><h3>Другие студии</h3></div><p class="release-recovery-status" role="status"></p><div class="release-alternatives"></div></section></div>`;
+  const status = $('.release-recovery-status', target);
+  const alternatives = $('.release-alternatives', target);
+  if (item.restriction || error.status && error.status < 500 || !item.year) {
+    status.textContent = 'Можно повторить загрузку или найти аниме по названию в каталоге.';
+    return;
+  }
+  const providers = Object.keys(CATALOG_VOICE_LABELS).filter(value => value !== provider);
+  const results = new Map(providers.map(value => [value, { pending: true, items: [] }]));
+  const paint = () => {
+    if (!active()) return;
+    const values = [...results.values()];
+    const candidates = values.flatMap(value => value.items);
+    status.textContent = values.some(value => value.pending) ? 'Проверяем это аниме у других студий…' : candidates.length ? 'Нашли тот же сезон у других студий. Выбери озвучку, чтобы открыть описание и список серий.' : values.some(value => value.failed) ? 'Часть студий не ответила. Повтори загрузку или открой поиск по названию.' : 'Совпадающий релиз пока не найден. Можно открыть поиск по названию.';
+    const number = Number(episode) || state.library.history[alias]?.episode;
+    const requestedEpisode = Number.isFinite(number) && number > 0 && number <= 5000 ? number : '';
+    alternatives.innerHTML = candidates.map(candidate => {
+      const route = watch ? watchRoute(candidate.alias, requestedEpisode, candidate.provider) : `/anime/${candidate.alias}?voice=${candidate.provider}`;
+      return `<a class="button primary release-alternative" href="#${escapeHTML(route)}">${icon(watch ? 'play' : 'headphones')}${watch ? 'Смотреть' : 'Открыть'} · ${escapeHTML(CATALOG_VOICE_LABELS[candidate.provider])}</a>`;
+    }).join('');
+  };
+  paint();
+  for (const alternative of providers) {
+    const known = item.catalogSources?.filter(source => source.provider === alternative).map(source => ({ ...item, alias: source.alias, provider: alternative })) || [];
+    if (known.some(candidate => matchingCatalogRelease(item, candidate, alternative))) {
+      const matches = known.filter(candidate => matchingCatalogRelease(item, candidate, alternative));
+      remember(matches);
+      results.set(alternative, { items: matches });
+      paint();
+      continue;
+    }
+    const query = new URLSearchParams({ search: item.english || item.name, year: item.year, provider: alternative, page: '1' });
+    request(`/data/catalog?${query}`, { timeout: 14_000, attempts: 1, signal: controller.signal }).then(result => {
+      if (!active()) return;
+      const matches = (result.items || []).filter(candidate => matchingCatalogRelease(item, candidate, alternative)).slice(0, 2);
+      remember(matches);
+      results.set(alternative, { items: matches });
+    }).catch(() => {
+      if (active()) results.set(alternative, { items: [], failed: true });
+    }).finally(paint);
+  }
 }
 
 function catalogVoiceState(alias, provider, at = state.catalogSession?.startedAt || Date.now()) {
@@ -515,6 +591,7 @@ function catalogSourceAlias(alias, provider) {
 async function openDetail(alias) {
   const requestId = ++state.detailId;
   state.detailVoiceController?.abort();
+  state.releaseRecoveryController?.abort();
   const requestedVoice = parseRoute().params.get('voice');
   if (Object.hasOwn(CATALOG_VOICE_LABELS, requestedVoice)) state.catalogSelections.set(alias, requestedVoice);
   detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${pageLoading()}`;
@@ -539,7 +616,7 @@ async function openDetail(alias) {
     $('.dialog-close', detailDialog)?.focus({ preventScroll: true });
   } catch (error) {
     if (requestId !== state.detailId || !detailDialog.open) return;
-    detailDialog.innerHTML = `<button class="icon-button dialog-close" type="button" data-action="close-detail" aria-label="Закрыть">${icon('x')}</button>${emptyState('История пока недоступна', error.message, 'refresh', 'retry-detail', 'Попробовать ещё раз', findOtherStudios(alias))}`;
+    renderReleaseRecovery(detailDialog, alias, error, { current: () => requestId === state.detailId && detailDialog.open });
   }
 }
 
@@ -647,7 +724,7 @@ async function renderWatch(alias, params, requestId) {
     else state.player.awaitingVoice = true;
     loadPlayerVoices(state.player, preferred);
   } catch (error) {
-    if (requestId === state.routeId) main.innerHTML = emptyState('Серия немного задерживается', error.message, 'refresh', 'retry-route', 'Попробовать ещё раз', findOtherStudios(alias));
+    if (requestId === state.routeId) renderReleaseRecovery(main, alias, error, { watch: true, episode: Number(params.get('episode')), current: () => requestId === state.routeId });
   }
 }
 
@@ -1031,6 +1108,7 @@ function moveEpisode(direction) {
 async function routeChanged() {
   if (!state.home) return;
   const requestId = ++state.routeId;
+  state.releaseRecoveryController?.abort();
   const route = parseRoute();
   if (route.pathname !== '/catalog' && !route.pathname.startsWith('/anime/')) { state.catalogVoiceController?.abort(); state.catalogSession = null; }
   if (!route.pathname.startsWith('/anime/')) state.detailVoiceController?.abort();
