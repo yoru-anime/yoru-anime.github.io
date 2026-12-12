@@ -68,3 +68,26 @@ test('persistent queue deduplicates requests, rejects unauthorized/stale writes 
   assert.match(await analysis.subtitles(job.key, access, access.issue().token), /WEBVTT/);
   await assert.rejects(() => call('complete', { key: job.key, lease: job.lease, result }), error => error.status === 409);
 });
+
+test('a replaced video queues its current identity once and retires obsolete work without repeated failures', async t => {
+  const secret = 'c'.repeat(64);
+  const release = { alias: 'dreamcast-1', age: '18+' };
+  const replacement = { ...episode, sources: { 480: episode.sources[480].replace('/fixture/', '/replaced/') } };
+  const analysis = await createMediaAnalysis(':memory:', { workerSecret: secret, releaseLoader: async () => release, episodeLoader: async (_, __, number) => {
+    if (number !== 1) throw new Error('no neighbor');
+    return replacement;
+  } });
+  t.after(() => analysis.close());
+  const call = async body => {
+    const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+    req.method = 'POST'; req.headers = { 'content-type': 'application/json', authorization: `Bearer ${secret}` };
+    let data;
+    await analysis.handleWorker(req, {}, '/internal/analysis/claim', (_, status, value) => { assert.equal(status, 200); data = value; }, { media: createMediaRelay('media'), ageAccess: createAgeAccess('age') });
+    return data;
+  };
+  const queued = await analysis.request(release, episode);
+  assert.deepEqual(await call({ key: queued.key }), { job: null, superseded: true });
+  assert.equal((await analysis.request(release, episode)).status, 'superseded');
+  assert.equal((await call({})).job.key, analysisKey(replacement));
+  assert.equal((await call({})).job, null);
+});

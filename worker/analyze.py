@@ -373,6 +373,9 @@ def main():
         seed_key = ''
         job = response.get('job')
         if not job:
+            if response.get('superseded'):
+                print('Obsolete analysis identity replaced by the current episode version.', flush=True)
+                continue
             if response.get('retryable'):
                 failures += 1
                 print('Episode source unavailable during claim; queued for a later retry.', flush=True)
