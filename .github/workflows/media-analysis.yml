@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
-      YORU_BACKEND: https://yoru-api.vercel.app
+      YORU_BACKEND: https://yoru-anime-api.vercel.app
       YORU_ANALYSIS_SECRET: ${{ secrets.YORU_ANALYSIS_SECRET }}
       YORU_WHISPER_MODEL: small
       HF_HUB_DISABLE_PROGRESS_BARS: '1'
