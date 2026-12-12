@@ -18,10 +18,32 @@ const tunnel = await tunnelState();
 const useTunnel = process.argv.includes('--tunnel');
 if (useTunnel && !tunnel) throw new Error('No active public tunnel was found.');
 const build = await buildPages({ sourceCommit, deployment: { ...config, backendOrigin: useTunnel ? tunnel.url : config.backendOrigin } });
-const response = await fetch(`${build.backendOrigin}/health`, { headers: { Origin: build.siteOrigin, 'tunnl-skip-browser-warning': '1', 'X-FxTunnel-Skip-Warning': '1' }, signal: AbortSignal.timeout(20000) });
-if (!response.ok || response.headers.get('access-control-allow-origin') !== build.siteOrigin || !(await response.json()).ok) throw new Error('The backend is not ready for this Pages origin.');
-const preflight = await fetch(`${build.backendOrigin}/account/library`, { method: 'OPTIONS', redirect: 'manual', headers: { Origin: build.siteOrigin, 'User-Agent': 'Mozilla/5.0 Yoru Deployment Check', 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,x-yoru-request,x-csrf-token' }, signal: AbortSignal.timeout(20000) });
-if (preflight.status !== 204 || preflight.headers.get('access-control-allow-origin') !== build.siteOrigin || preflight.headers.get('access-control-allow-credentials') !== 'true') throw new Error('The public backend must accept browser CORS preflights without redirects before Pages can be published.');
+if (process.argv.includes('--browser-check')) {
+  // Some desktop networks reach Vercel in Chrome while Node TCP connections
+  // time out. Verify the same backend through real browser CORS in that case.
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.route(`${build.siteOrigin}/`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>YORU deployment check</title>' }));
+    await page.goto(build.siteOrigin);
+    const checked = await page.evaluate(async ({ backendOrigin }) => {
+      const response = await fetch(`${backendOrigin}/health`, { signal: AbortSignal.timeout(20000) });
+      if (!response.ok || !(await response.json()).ok) return false;
+      // A fresh, empty browser context has no account cookie. A readable 401
+      // proves that the browser's real PUT preflight and credential CORS pass.
+      const library = await fetch(`${backendOrigin}/account/library`, { method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-Yoru-Request': '1', 'X-CSRF-Token': 'deployment-check' }, body: '{}', signal: AbortSignal.timeout(20000) });
+      return library.status === 401 && typeof (await library.json()).error === 'string';
+    }, build);
+    if (!checked) throw new Error('The backend failed the browser health or credential CORS check.');
+  } finally { await browser.close(); }
+} else {
+  const response = await fetch(`${build.backendOrigin}/health`, { headers: { Origin: build.siteOrigin, 'tunnl-skip-browser-warning': '1', 'X-FxTunnel-Skip-Warning': '1' }, signal: AbortSignal.timeout(20000) });
+  if (!response.ok || response.headers.get('access-control-allow-origin') !== build.siteOrigin || !(await response.json()).ok) throw new Error('The backend is not ready for this Pages origin.');
+  const preflight = await fetch(`${build.backendOrigin}/account/library`, { method: 'OPTIONS', redirect: 'manual', headers: { Origin: build.siteOrigin, 'User-Agent': 'Mozilla/5.0 Yoru Deployment Check', 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,x-yoru-request,x-csrf-token' }, signal: AbortSignal.timeout(20000) });
+  if (preflight.status !== 204 || preflight.headers.get('access-control-allow-origin') !== build.siteOrigin || preflight.headers.get('access-control-allow-credentials') !== 'true') throw new Error('The public backend must accept browser CORS preflights without redirects before Pages can be published.');
+}
 const temporaryRoot = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : os.tmpdir();
 await mkdir(temporaryRoot, { recursive: true });
 const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-publish-'));
