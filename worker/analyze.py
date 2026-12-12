@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)\s*(?:[xх]|икс|экс)\s*(?:bet|bed|вет|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
+BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)[\s‐‑–-]*(?:[xх]|икс|экс)[\s‐‑–-]*(?:bet|bed|bat|вет|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
 COMMERCIAL = re.compile(r"промокод|бонус|букмекер|ставк|регистр|выигрыш|фрибет|депозит|коэффициент|переходи|ссылк|promo|bonus|betting|register", re.I)
 PROMOTIONAL_COPY = re.compile(r"один клик|одно движение.+одно нажатие|одно прикосновение.+одна любовь|сложная работа.+люблю простые вещи", re.I)
 
@@ -195,12 +195,22 @@ def repeated_section(first, second, ending=False):
         length = min(len(left) - a, len(right) - b)
         sound = similarity[a + np.arange(length), b + np.arange(length)]
         picture = (images[start + a:start + a + length] == other_images[other_start + b:other_start + b + length]).mean(axis=1)
-        matches = (sound > .965) & (picture > .93)
-        # Only bridge one fingerprint sample of codec or animation mismatch.
-        matches[1:-1] |= matches[:-2] & matches[2:]
+        # Encodes and credits can change individual frames and the voice mix.
+        # Require continuous matching sound plus corroborating frames throughout
+        # the candidate, instead of requiring every single hash bit to match.
+        matches = sound > .9
+        changes = np.diff(np.r_[True, matches, True].astype(int))
+        for lo, hi in zip(np.where(changes == -1)[0], np.where(changes == 1)[0]):
+            if lo > 0 and hi < length and (hi - lo) * step <= .5:
+                matches[lo:hi] = True
         changes = np.diff(np.r_[False, matches, False].astype(int))
         for lo, hi in zip(np.where(changes == 1)[0], np.where(changes == -1)[0]):
-            if 40 <= (hi - lo) * step <= (240 if ending else 200) and (sound[lo:hi] > .965).mean() >= .90:
+            if 40 <= (hi - lo) * step <= (240 if ending else 200):
+                if sound[lo:hi].mean() < .94 or (sound[lo:hi] > .9).mean() < .85 or picture[lo:hi].mean() < .8 or (picture[lo:hi] > .72).mean() < .75:
+                    continue
+                width = max(1, int(10 / step))
+                if any(sound[index:min(index + width, hi)].mean() < .92 or picture[index:min(index + width, hi)].mean() < .70 for index in range(lo, hi, width)):
+                    continue
                 absolute = (start + a + lo) * step
                 end = (start + a + hi) * step
                 if ending and end < duration - 360:
@@ -215,19 +225,59 @@ def repeated_section(first, second, ending=False):
 
 
 def transcribe(audio, model):
-    segments, _ = model.transcribe(str(audio), language='ru', beam_size=5, word_timestamps=True,
-        vad_filter=True, condition_on_previous_text=False, hallucination_silence_threshold=2)
+    from faster_whisper.audio import decode_audio
+    from faster_whisper.vad import get_speech_timestamps
+    samples = decode_audio(str(audio))
+    chunks = get_speech_timestamps(samples)
     transcript, words = [], []
-    for segment in segments:
-        if segment.no_speech_prob > .6 or segment.avg_logprob < -1:
+    # Keep each original 30-second window intact. Concatenating VAD chunks can
+    # align one sentence across a long musical gap and discard real dialogue.
+    for origin in range(0, len(samples), 30 * 16000):
+        finish = min(len(samples), origin + 30 * 16000)
+        if not any(chunk['start'] < finish and chunk['end'] > origin for chunk in chunks):
             continue
-        text = segment.text.strip()
-        if text and segment.end > segment.start:
-            transcript.append({'startAt': segment.start, 'endAt': segment.end, 'text': text})
-        for word in segment.words or []:
-            if word.probability >= .55:
-                words.append({'startAt': word.start, 'endAt': word.end, 'text': word.word})
+        segments, _ = model.transcribe(samples[origin:finish], language='ru', beam_size=5,
+            word_timestamps=True, vad_filter=False, condition_on_previous_text=False,
+            hallucination_silence_threshold=2, temperature=0)
+        offset = origin / 16000
+        for segment in segments:
+            if segment.no_speech_prob > .6 or segment.avg_logprob < -1:
+                continue
+            text = segment.text.strip()
+            if text and segment.end > segment.start:
+                transcript.append({'startAt': offset + segment.start, 'endAt': offset + segment.end, 'text': text})
+            for word in segment.words or []:
+                if word.probability >= .55 and word.end > word.start:
+                    words.append({'startAt': offset + word.start, 'endAt': offset + word.end, 'text': word.word})
     return transcript, words
+
+
+def subtitle_cues(transcript, words):
+    """Bound subtitles to recognized words and split at pauses or readable length."""
+    cues = []
+    for cue in transcript:
+        timed = [word for word in words if cue['startAt'] - .05 <= word['startAt'] < word['endAt'] <= cue['endAt'] + .05]
+        # A segment without credible word times must not linger over music.
+        if not timed:
+            if cue['endAt'] - cue['startAt'] <= 8:
+                cues.append(cue)
+            continue
+        active = []
+        def flush():
+            if active:
+                cues.append({'startAt': active[0]['startAt'], 'endAt': active[-1]['endAt'],
+                    'text': re.sub(r'\s+([,.!?;:])', r'\1', ''.join(word['text'] for word in active)).strip()})
+        for word in timed:
+            if active and (word['startAt'] - active[-1]['endAt'] > 1.2 or word['endAt'] - active[0]['startAt'] > 7 or sum(len(item['text']) for item in active) + len(word['text']) > 100):
+                flush()
+                active = []
+            if word['endAt'] - word['startAt'] > 3:
+                flush()
+                active = []
+                continue
+            active.append(word)
+        flush()
+    return cues
 
 
 def spoken_ads(transcript, words, duration):
@@ -366,7 +416,7 @@ def process(job, backend, directory, model):
             print('Neighbor comparison unavailable; retaining only confirmed source markers.')
     print('Checking advertising speech and full-screen insertions.', flush=True)
     ads = distinguish_insertions(video, spoken_ads(transcript, words, duration), duration, directory, transcript)
-    return {'version': 3, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': transcript}
+    return {'version': 4, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
 
 
 def main():

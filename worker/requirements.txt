@@ -1,4 +1,6 @@
 faster-whisper==1.2.1
+av==16.0.1
+ctranslate2==4.6.0
 numpy==2.2.6
 scipy==1.15.3
 Pillow==11.3.0

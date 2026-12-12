@@ -1,12 +1,14 @@
 import unittest
 import numpy as np
-from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions
+from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions, subtitle_cues, transcribe
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import os
 import shutil
 import subprocess
+import sys
+from types import SimpleNamespace
 
 
 class AnalysisTest(unittest.TestCase):
@@ -50,6 +52,12 @@ class AnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(ad['startAt'], 8.39)
         self.assertAlmostEqual(ad['endAt'], 29.61)
         self.assertEqual(spoken_ads([{'startAt': 1, 'endAt': 4, 'text': 'Один икс — это неизвестное число.'}], [], 100), [])
+        for spelling in ['X-Bat', 'X‐Bet', 'X‑BED', 'Х-ВЕТ']:
+            changed = [*cues[:1], dict(cues[1], text=f'Один клик, один {spelling}.'), *cues[2:]]
+            with self.subTest(spelling=spelling):
+                identified, = spoken_ads(changed, [], 1600)
+                self.assertAlmostEqual(identified['startAt'], 8.39)
+                self.assertAlmostEqual(identified['endAt'], 29.61)
 
     def test_full_campaign_includes_its_intro_but_not_unrelated_dialogue(self):
         cues = [
@@ -101,6 +109,67 @@ class AnalysisTest(unittest.TestCase):
         second[1][161:361] = first[1][122:322]
         second[2][161:361] = first[2][122:322]
         self.assertEqual(repeated_section(first, second), {'startAt': 30.5, 'endAt': 80.5})
+
+    def test_codec_and_credit_differences_do_not_break_a_confirmed_opening(self):
+        rng = np.random.default_rng(92)
+        def features():
+            sound = rng.normal(size=(1200, 35))
+            sound /= np.linalg.norm(sound, axis=1, keepdims=True)
+            return 300, sound, rng.integers(0, 2, size=(1200, 128)).astype(bool), .25
+        first, second = features(), features()
+        second[1][201:561] = first[1][121:481] + rng.normal(scale=.025, size=(360, 35))
+        second[1][201:561] /= np.linalg.norm(second[1][201:561], axis=1, keepdims=True)
+        second[2][201:561] = first[2][121:481]
+        changed = rng.random((360, 128)) < .08
+        second[2][201:561] ^= changed
+        self.assertEqual(repeated_section(first, second), {'startAt': 30.25, 'endAt': 120.25})
+        second[2][201:561] = rng.integers(0, 2, size=(360, 128)).astype(bool)
+        self.assertIsNone(repeated_section(first, second))
+
+    def test_shared_music_cannot_bridge_an_unrelated_visual_scene(self):
+        rng = np.random.default_rng(93)
+        audio = rng.normal(size=(480, 35))
+        audio /= np.linalg.norm(audio, axis=1, keepdims=True)
+        images = rng.integers(0, 2, size=(480, 128)).astype(bool)
+        first = (120, audio.copy(), images.copy(), .25)
+        second = (120, audio.copy(), images.copy(), .25)
+        second[2][120:200] = rng.integers(0, 2, size=(80, 128)).astype(bool)
+        self.assertIsNone(repeated_section(first, second))
+
+    def test_subtitles_split_long_pauses_and_never_persist_through_music(self):
+        transcript = [{'startAt': 33.87, 'endAt': 123.5, 'text': 'Так вот, дальнобойная магия.'}]
+        words = [
+            {'startAt': 33.87, 'endAt': 34.05, 'text': ' Так'},
+            {'startAt': 34.05, 'endAt': 34.3, 'text': ' вот,'},
+            {'startAt': 120.8, 'endAt': 122.1, 'text': ' дальнобойная'},
+            {'startAt': 122.1, 'endAt': 123.5, 'text': ' магия.'},
+        ]
+        self.assertEqual(subtitle_cues(transcript, words), [
+            {'startAt': 33.87, 'endAt': 34.3, 'text': 'Так вот,'},
+            {'startAt': 120.8, 'endAt': 123.5, 'text': 'дальнобойная магия.'},
+        ])
+        self.assertEqual(subtitle_cues(transcript, []), [])
+        stretched = [{'startAt': 33.87, 'endAt': 123.5, 'text': ' магия.'}]
+        self.assertEqual(subtitle_cues(transcript, stretched), [])
+
+    def test_transcription_preserves_original_time_across_long_musical_gaps(self):
+        samples = np.zeros(125 * 16000, dtype=np.float32)
+        chunks = [{'start': 3 * 16000, 'end': 5 * 16000}, {'start': 121 * 16000, 'end': 124 * 16000}]
+        model = SimpleNamespace()
+        def recognize(audio, **options):
+            self.assertFalse(options['vad_filter'])
+            word = SimpleNamespace(start=1, end=2.5, word=' Слова.', probability=.95)
+            segment = SimpleNamespace(start=1, end=2.5, text='Слова.', no_speech_prob=.01, avg_logprob=-.1, words=[word])
+            return iter([segment]), None
+        model.transcribe = recognize
+        modules = {
+            'faster_whisper.audio': SimpleNamespace(decode_audio=lambda _: samples),
+            'faster_whisper.vad': SimpleNamespace(get_speech_timestamps=lambda _: chunks),
+        }
+        with patch.dict(sys.modules, modules):
+            transcript, words = transcribe(Path('audio.wav'), model)
+        self.assertEqual([cue['startAt'] for cue in transcript], [1, 121])
+        self.assertEqual([word['endAt'] for word in words], [2.5, 122.5])
 
     def test_missing_media_cannot_produce_shifted_analysis(self):
         verify_duration(1600.741, 1600.682, 1600.7)

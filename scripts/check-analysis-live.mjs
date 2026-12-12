@@ -57,10 +57,13 @@ try {
       const p = state.player;
       const response = await backendFetch(p.episode.analysis.subtitles);
       const cues = p.analysisTrack.track.cues;
-      return { status: response.status, count: cues.length, first: cues[0]?.text, lastEnd: cues[cues.length - 1]?.endTime };
+      return { status: response.status, count: cues.length, first: cues[0]?.text,
+        lastEnd: cues[cues.length - 1]?.endTime,
+        longestCue: Math.max(...[...cues].map(cue => cue.endTime - cue.startTime)) };
     });
     assert.equal(subtitles.status, 200);
     assert.ok(subtitles.lastEnd <= analysis.playbackDuration + 1);
+    assert.ok(subtitles.longestCue <= 8.1, 'Generated subtitles must not persist through long pauses or music.');
     check('The browser loads real generated VTT subtitles within this video timeline', subtitles);
     if (await page.evaluate(() => state.player.ageProtected)) {
       const withoutConfirmation = await page.evaluate(async () => (await fetch(backendURL(state.player.episode.analysis.subtitles))).status);
@@ -77,7 +80,7 @@ try {
     check('A real recognized advertising phrase mutes and the original sound state returns afterward', mute);
   }
   for (const ad of analysis.ads.filter(ad => ad.action === 'skip')) {
-    await page.evaluate(time => { state.player.video.currentTime = time; }, (ad.startAt + ad.endAt) / 2);
+    await page.evaluate(time => { state.player.video.muted = false; state.player.video.currentTime = time; }, (ad.startAt + ad.endAt) / 2);
     await page.waitForFunction(end => !state.player.video.seeking && Math.abs(state.player.video.currentTime - end) < .3, ad.endAt, { timeout: 20_000 });
     assert.equal(await page.evaluate(() => state.player.video.muted), false);
     check('A confirmed real advertising insertion seeks to its saved end', ad);
@@ -92,7 +95,10 @@ try {
     await page.waitForFunction(end => Math.abs(state.player.video.currentTime - end) < .3, marker.endAt, { timeout: 20_000 });
     check(`The real ${type} button seeks exactly to the analyzed end`, marker);
   }
-  if (alias === 'anidub-11781' && episode === 2 && provider === 'anidub') assert.ok(analysis.ads.length > 0, 'This fixture contains a known advertising insertion.');
+  if (alias === 'anidub-11781' && episode === 2 && provider === 'anidub') {
+    assert.ok(analysis.ads.some(ad => ad.action === 'skip' && ad.startAt === 0 && ad.endAt > 29 && ad.endAt < 31), 'This fixture has a confirmed separate pre-roll.');
+    assert.ok(analysis.opening && analysis.opening.startAt >= 30 && analysis.opening.endAt > 119 && analysis.opening.endAt < 122, 'The matching opening must end before the first story scene.');
+  }
   const alternative = await page.locator('#voice-select option:enabled').evaluateAll((options, provider) => options.find(option => option.value !== provider)?.value, provider);
   if (alternative) {
     await page.locator('#voice-select').selectOption(alternative);
