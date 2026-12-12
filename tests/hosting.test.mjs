@@ -13,6 +13,7 @@ import { buildHosting } from '../lib/hosting-build.mjs';
 import { clientAddress } from '../lib/public-access.mjs';
 import { ROOT } from '../lib/source.mjs';
 import { createVoiceContext } from '../lib/voice-context.mjs';
+import { createMediaRelay } from '../lib/media.mjs';
 
 const publicOrigin = 'https://yoru-test.alwaysdata.net';
 const frontend = 'https://yoru-anime.github.io';
@@ -106,6 +107,18 @@ test('hosted accounts, CORS and private files stay protected, and data survives 
   const context = createVoiceContext(Buffer.from(env.YORU_MEDIA_SECRET, 'hex')).issue({ alias: 'not-a-real-alias', restriction: true }).voiceContext;
   assert.equal((await call(`/data/voices/not-a-real-alias/dreamcast/1?context=${context}`)).status, 403, 'Signed restrictions must apply without fetching AniLibria');
   assert.equal((await call(`/data/voices/another-alias/dreamcast/1?context=${context}`)).status, 400);
+  const protectedMedia = createMediaRelay(Buffer.from(env.YORU_MEDIA_SECRET, 'hex')).wrap('https://play.dreamerscast.com/hls/fixture/chunk.m3u8', { adult: true });
+  assert.equal((await call(protectedMedia)).status, 403);
+  assert.equal((await (await call(protectedMedia)).json()).code, 'AGE_REQUIRED');
+  assert.equal((await call('/account/age-confirm', { body: { birthDate: '2020-01-01', confirmed: true } })).status, 403);
+  assert.equal((await call('/account/age-confirm', { body: { birthDate: '1990-01-01', confirmed: true }, headers: { origin: 'https://evil.example' } })).status, 403);
+  const ageConfirmed = await call('/account/age-confirm', { body: { birthDate: '1990-01-01', confirmed: true } });
+  assert.equal(ageConfirmed.status, 200);
+  const { token } = await ageConfirmed.json();
+  assert.ok(token);
+  const protectedContext = createVoiceContext(Buffer.from(env.YORU_MEDIA_SECRET, 'hex')).issue({ alias: 'protected-release', provider: 'anilibria', age: '18+' }).voiceContext;
+  assert.equal((await call(`/data/voices/protected-release/anilibria/1?context=${protectedContext}`)).status, 403);
+  assert.equal((await call('/internal/analysis/claim', { body: {} })).status, 403);
   const dataAddress = '198.51.100.80';
   let generalResponse;
   for (let index = 0; index < 121; index++) generalResponse = await call('/data/home', { headers: { 'x-real-ip': dataAddress } });

@@ -14,7 +14,7 @@ const home = JSON.parse(await readFile(path.join(ROOT, 'data', 'home.json'), 'ut
 const opening = { startAt: 42, endAt: 132 };
 const ending = { startAt: 1300, endAt: 1390 };
 const sources = { 480: '/media/fixture-480', 720: '/media/fixture-720' };
-const release = { ...home.popular[0], provider: 'anilibria', members: [], episodes: [
+const release = { ...home.popular[0], age: '16+', ageConfirmationRequired: false, provider: 'anilibria', members: [], episodes: [
   { number: 1, name: 'С разметкой', duration: 1440, sources, opening, ending },
   { number: 2, name: 'Без разметки', duration: 1440, sources },
   { number: 3, name: 'Неточные данные', duration: 1440, sources, opening: { startAt: 0, endAt: 0 } },
@@ -50,6 +50,7 @@ async function scenario(run, viewport = { width: 1440, height: 1000 }) {
       const [, , , , selected, number] = url.pathname.split('/');
       return route.fulfill({ json: { provider: selected, sources, sourceUrl: 'https://dreamerscast.com', opening: selected === 'anilibria' && number === '1' ? opening : null, ending: selected === 'anilibria' && number === '1' ? ending : null } });
     }
+    if (url.pathname.startsWith('/data/analysis/')) return route.fulfill({ json: { status: 'unavailable' } });
     return route.fulfill({ status: 404 });
   });
   const page = await context.newPage();
@@ -91,26 +92,21 @@ try {
     assert.equal(await button.isVisible(), false);
     await clock(page, 62, 'canplay');
     assert.equal(await page.evaluate(() => state.player.episode.opening), null);
-    assert.equal(await button.innerText(), '+90 секунд');
-    await button.click();
-    assert.equal(await page.evaluate(() => state.player.video.currentTime), 152);
-    check('Switching to Dream Cast without markers offers a 90-second seek without borrowing AniLibria timing');
+    assert.equal(await button.isVisible(), false);
+    assert.equal(await page.evaluate(() => state.player.video.currentTime), 62);
+    check('Dream Cast without markers has no arbitrary skip and does not borrow AniLibria timing');
 
     await page.locator('#voice-select').selectOption('anidub');
     await ready(page, 'anidub');
     await clock(page, 48, 'canplay');
-    assert.equal(await button.innerText(), '+90 секунд');
-    await button.click();
-    assert.equal(await page.evaluate(() => state.player.video.currentTime), 138);
+    assert.equal(await button.isVisible(), false);
     await page.locator('#quality-select').selectOption('480');
     assert.equal(await button.isVisible(), false);
     await clock(page, 138, 'canplay');
-    assert.equal(await button.isVisible(), true);
-    await clock(page, 1400);
-    await button.click();
-    assert.equal(await page.evaluate(() => state.player.video.currentTime), 1440);
     assert.equal(await button.isVisible(), false);
-    check('AniDUB has the same manual skip, quality changes reset it during loading and seeking stays within the episode');
+    await clock(page, 1400);
+    assert.equal(await button.isVisible(), false);
+    check('AniDUB without markers stays without a skip after changing quality or seeking');
 
     await page.locator('#voice-select').selectOption('anilibria');
     await ready(page, 'anilibria');
@@ -118,17 +114,20 @@ try {
     assert.equal(await button.innerText(), 'Пропустить опенинг');
     await button.click();
     assert.equal(await page.evaluate(() => state.player.video.currentTime), 132);
+    await clock(page, 1320);
+    assert.equal(await button.innerText(), 'Пропустить эндинг');
+    await button.click();
+    assert.equal(await page.evaluate(() => state.player.video.currentTime), ending.endAt);
+    check('Ending skips exactly to its own end and preserves any scene after the credits');
     await page.locator('[data-action=next-episode]').click();
     await ready(page, 'anilibria', 2);
     await clock(page, 0, 'canplay');
-    assert.equal(await button.innerText(), '+90 секунд');
-    await button.click();
-    assert.equal(await page.evaluate(() => state.player.video.currentTime), 90);
+    assert.equal(await button.isVisible(), false);
     await page.locator('[data-action=next-episode]').click();
     await ready(page, 'anilibria', 3);
     await clock(page, 50, 'canplay');
-    assert.equal(await button.innerText(), '+90 секунд');
-    check('Returning to AniLibria restores exact markers; missing and zero-length markers remain manually skippable');
+    assert.equal(await button.isVisible(), false);
+    check('Returning to AniLibria restores exact markers; missing and zero-length markers never offer an invented interval');
   });
 
   await scenario(async page => {
@@ -136,7 +135,7 @@ try {
     await ready(page, 'dreamcast');
     const button = page.locator('[data-action=skip-opening]');
     await clock(page, 62, 'canplay');
-    assert.equal(await button.innerText(), '+90 секунд');
+    assert.equal(await button.isVisible(), false);
     await page.locator('#voice-select').selectOption('anilibria');
     await ready(page, 'anilibria');
     assert.deepEqual(await page.evaluate(() => state.player.episode.opening), opening);

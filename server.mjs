@@ -15,7 +15,9 @@ import { readTextLimited } from './lib/response-body.mjs';
 import { getVoiceOptions, getVoiceEpisode, VOICES } from './lib/voices.mjs';
 import { getCatalogVoices } from './lib/catalog-voices.mjs';
 import { createVoiceContext } from './lib/voice-context.mjs';
-import { createAccounts, AccountError } from './lib/accounts.mjs';
+import { createAccounts, AccountError, readJSON } from './lib/accounts.mjs';
+import { createAgeAccess, adultOnDate, needsAgeConfirmation } from './lib/age-access.mjs';
+import { createMediaAnalysis } from './lib/media-analysis.mjs';
 import { HTTP_PORT, HTTPS_PORT, BIND_ADDRESSES, ALLOWED_HOSTS, LOCAL_URL, VPN_URLS, getTLS } from './lib/network.mjs';
 import { tunnelState, isTunnelRequest, clientAddress } from './lib/public-access.mjs';
 import { createPage } from './lib/page.mjs';
@@ -33,6 +35,8 @@ const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || pat
 const signingSecret = process.env.YORU_MEDIA_SECRET ? Buffer.from(process.env.YORU_MEDIA_SECRET, 'hex') : randomBytes(32);
 const media = createMediaRelay(signingSecret);
 const voiceContexts = createVoiceContext(signingSecret);
+const ageAccess = createAgeAccess(signingSecret);
+const analysis = await createMediaAnalysis(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { databaseUrl: process.env.YORU_DATABASE_URL || '', initialize: !serverless, workerSecret: process.env.YORU_ANALYSIS_SECRET || '' });
 const admission = createAdmission();
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.json': 'application/json; charset=utf-8' };
@@ -61,10 +65,11 @@ function forClient(release) {
   const { studioEpisodes, ...publicRelease } = release;
   return {
     ...publicRelease,
+    ageConfirmationRequired: needsAgeConfirmation(release),
     ...voiceContexts.issue(release),
     episodes: release.episodes.map(episode => ({
       ...episode,
-      sources: release.restriction ? {} : Object.fromEntries(Object.entries(episode.sources).map(([quality, url]) => [quality, media.wrap(url)]).filter(([, url]) => url)),
+      sources: release.restriction ? {} : Object.fromEntries(Object.entries(episode.sources).map(([quality, url]) => [quality, media.wrap(url, { adult: needsAgeConfirmation(release) })]).filter(([, url]) => url)),
     })),
   };
 }
@@ -114,6 +119,15 @@ export async function handleRequest(req, res) {
     if (url.pathname.startsWith('/data/') && ['GET', 'HEAD'].includes(req.method)) {
       await accounts.limitPublicData(req, { voices: url.pathname.startsWith('/data/voices/'), catalogVoices: url.pathname === '/data/catalog-voices' });
     }
+    if (await analysis.handleWorker(req, res, url.pathname, json, { media, ageAccess })) return;
+    if (url.pathname === '/account/age-confirm') {
+      if (req.method !== 'POST') throw new SourceError('Метод не поддерживается.', 405);
+      if (![deployment.siteOrigin, `https://${req.headers.host}`].includes(req.headers.origin) || req.headers['x-yoru-request'] !== '1') throw new SourceError('Запрос с другого сайта запрещён.', 403);
+      await accounts.limitPublicData(req);
+      const body = await readJSON(req, 1000);
+      if (body.confirmed !== true || !adultOnDate(body.birthDate)) throw new SourceError('Этот просмотр доступен только с 18 лет.', 403);
+      return json(res, 200, ageAccess.issue(), req);
+    }
     if (await accounts.handle(req, res, url.pathname, json)) return;
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' });
 
@@ -151,8 +165,27 @@ export async function handleRequest(req, res) {
       const context = voiceContexts.read(url.searchParams.get('context'), voiceRoute[1]);
       const release = context && provider ? context : await getRelease(voiceRoute[1]);
       if (!voiceRoute[2]) return json(res, 200, await getVoiceOptions(release, provider), req);
+      ageAccess.require(release, req.headers['x-yoru-age']);
       const episode = await getVoiceEpisode(release, voiceRoute[2], Number(voiceRoute[3]));
-      return json(res, 200, { ...episode, sources: Object.fromEntries(Object.entries(episode.sources).map(([quality, value]) => [quality, media.wrap(value)]).filter(([, value]) => value)) }, req);
+      ageAccess.require(episode, req.headers['x-yoru-age']);
+      const adult = needsAgeConfirmation(release) || needsAgeConfirmation(episode);
+      return json(res, 200, { ...episode, sources: Object.fromEntries(Object.entries(episode.sources).map(([quality, value]) => [quality, media.wrap(value, { adult })]).filter(([, value]) => value)) }, req);
+    }
+
+    const analysisRoute = url.pathname.match(/^\/data\/analysis\/([a-z0-9][a-z0-9-]{0,179})\/(anilibria|dreamcast|anidub)\/(\d+(?:\.\d+)?)$/i);
+    if (analysisRoute) {
+      const release = voiceContexts.read(url.searchParams.get('context'), analysisRoute[1]) || await getRelease(analysisRoute[1]);
+      ageAccess.require(release, req.headers['x-yoru-age']);
+      const episode = await getVoiceEpisode(release, analysisRoute[2], Number(analysisRoute[3]));
+      ageAccess.require(episode, req.headers['x-yoru-age']);
+      return json(res, 200, await analysis.request(release, episode), req);
+    }
+
+    const subtitlesRoute = url.pathname.match(/^\/data\/subtitles\/([a-f0-9]{64})\.vtt$/);
+    if (subtitlesRoute) {
+      const text = await analysis.subtitles(subtitlesRoute[1], ageAccess, url.searchParams.get('age') || req.headers['x-yoru-age']);
+      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'private, no-store' });
+      return res.end(req.method === 'HEAD' ? undefined : text);
     }
 
     if (url.pathname.startsWith('/data/release/')) {
@@ -160,12 +193,15 @@ export async function handleRequest(req, res) {
       if (/^(?:anidub|animevost)-/.test(alias) && !/^anidub-[1-9]\d{0,6}$/.test(alias)) return json(res, 410, { error: 'Этот старый адрес больше не доступен. Найди аниме в общем каталоге.' });
       const refresh = url.searchParams.get('refresh') === '1';
       const release = await getRelease(alias, { refresh });
-      return json(res, 200, forClient(release), req, { vercelCache: refresh ? '' : 'public, s-maxage=120, stale-while-revalidate=600, stale-if-error=600' });
+      return json(res, 200, forClient(release), req);
     }
 
     if (url.pathname.startsWith('/media/')) {
-      const remote = media.unwrap(url.pathname.slice('/media/'.length));
-      if (!remote) return json(res, 403, { error: 'Недопустимый адрес медиа.' });
+      const signed = media.read(url.pathname.slice('/media/'.length));
+      if (!signed) return json(res, 403, { error: 'Недопустимый адрес медиа.' });
+      const remote = signed.url;
+      const ageToken = url.searchParams.get('age') || req.headers['x-yoru-age'];
+      if (signed.adult) ageAccess.require({ age: '18+' }, ageToken);
       const range = normalizeByteRange(req.headers.range);
       if (range === null) {
         res.setHeader('Content-Range', 'bytes */*');
@@ -190,7 +226,7 @@ export async function handleRequest(req, res) {
         }
         const isPlaylist = new URL(remote).pathname.endsWith('.m3u8');
         if (isPlaylist) {
-          const text = media.rewritePlaylist(await readTextLimited(upstream, 2_000_000), remote);
+          const text = media.rewritePlaylist(await readTextLimited(upstream, 2_000_000), remote, 2_000_000, { adult: signed.adult, ageToken });
           res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'private, max-age=60' });
           return res.end(req.method === 'HEAD' ? undefined : text);
         }
@@ -244,7 +280,7 @@ export async function handleRequest(req, res) {
     if (res.headersSent) return res.destroy();
     if (!(error instanceof SourceError) && !(error instanceof AccountError)) console.error(error.message);
     if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
-    json(res, error.status || 502, { error: error instanceof SourceError || error instanceof AccountError ? error.message : 'Не удалось загрузить данные. Попробуйте ещё раз.', ...(error instanceof SourceError && error.sourceFailures ? { sourceFailures: error.sourceFailures } : {}) });
+    json(res, error.status || 502, { error: error instanceof SourceError || error instanceof AccountError ? error.message : 'Не удалось загрузить данные. Попробуйте ещё раз.', ...(error.code === 'AGE_REQUIRED' ? { code: error.code } : {}), ...(error instanceof SourceError && error.sourceFailures ? { sourceFailures: error.sourceFailures } : {}) });
   }
 }
 
@@ -272,6 +308,7 @@ async function shutdown() {
   deadline.unref();
   await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
   await accounts.close();
+  await analysis.close();
   clearTimeout(deadline);
 }
 if (!serverless) {

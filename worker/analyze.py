@@ -1,0 +1,294 @@
+"""Background analysis on a GitHub Actions runner; no inference in the browser."""
+import argparse
+import csv
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+BRAND = re.compile(r"(?:1|one|один|ван|уан)\s*[xхиксэ]+\s*(?:bet|бет|бэт)|1xbet|икс\s*бет", re.I)
+COMMERCIAL = re.compile(r"промокод|бонус|букмекер|ставк|регистр|выигрыш|фрибет|депозит|коэффициент|переходи|ссылк|promo|bonus|betting|register", re.I)
+
+
+def run(arguments, timeout=1200):
+    # Logs from ffmpeg contain expiring signed media links; keep them off CI logs.
+    result = subprocess.run(arguments, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f"{Path(arguments[0]).name} failed (exit {result.returncode})")
+    return result.stdout
+
+
+def api(backend, secret, action, body):
+    request = urllib.request.Request(backend + '/internal/analysis/' + action,
+        data=json.dumps(body).encode(), method='POST',
+        headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + secret})
+    with urllib.request.urlopen(request, timeout=58) as response:
+        return json.load(response)
+
+
+def media_url(backend, sources):
+    quality = min(sources, key=lambda value: abs(int(value) - 480))
+    value = urllib.parse.urljoin(backend, sources[quality])
+    parsed = urllib.parse.urlsplit(value)
+    if f'{parsed.scheme}://{parsed.netloc}' != backend or not parsed.path.startswith('/media/'):
+        raise ValueError('Only the validated YORU media relay is accepted')
+    return value
+
+
+def extract(backend, sources, directory, name):
+    url = media_url(backend, sources)
+    audio = directory / (name + '.wav')
+    # Decode once at a low resolution; temporary media is removed with the job.
+    video = directory / (name + '.mp4')
+    run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-rw_timeout', '30000000', '-allowed_extensions', 'ALL', '-protocol_whitelist', 'http,https,tcp,tls,crypto',
+        '-i', url, '-t', '14400', '-map', '0:v:0', '-map', '0:a:0',
+        '-vf', 'scale=384:-2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28',
+        '-c:a', 'aac', '-b:a', '48k', str(video)], timeout=1800)
+    run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', str(video),
+        '-vn', '-ar', '16000', '-ac', '1', str(audio)])
+    return video, audio
+
+
+def fingerprints(video, audio):
+    import numpy as np
+    from scipy.io import wavfile
+    from scipy.signal import stft
+    rate, samples = wavfile.read(audio)
+    duration = len(samples) / rate
+    _, times, spectrum = stft(samples.astype('float32') / 32768, fs=rate, nperseg=1024, noverlap=512)
+    power = np.abs(spectrum)
+    edges = np.unique(np.geomspace(2, len(power) - 1, 40).astype(int))
+    features = np.array([np.log1p(100 * power[left:right].mean(axis=0)) for left, right in zip(edges[:-1], edges[1:])])
+    seconds = int(duration)
+    audio_print = np.array([features[:, (times >= second) & (times < second + 1)].mean(axis=1) for second in range(seconds)])
+    audio_print -= audio_print.mean(axis=1, keepdims=True)
+    audio_print /= np.maximum(np.linalg.norm(audio_print, axis=1, keepdims=True), 1e-8)
+    raw = run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', str(video),
+        '-vf', 'fps=1,scale=17:8,format=gray', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 8, 17)
+    hashes = (frames[:, :, 1:] > frames[:, :, :-1]).reshape(-1, 128)
+    return duration, audio_print, hashes
+
+
+def repeated_section(first, second, ending=False):
+    """Accept long, continuous repetition in BOTH audio and frames of this studio."""
+    import numpy as np
+    duration, audio, images = first
+    other_duration, other_audio, other_images = second
+    size = min(len(audio), len(images))
+    other_size = min(len(other_audio), len(other_images))
+    start = max(0, size - 420) if ending else 0
+    finish = size if ending else min(size, 720)
+    other_start = max(0, other_size - 420) if ending else 0
+    other_finish = other_size if ending else min(other_size, 720)
+    left = audio[start:finish]
+    right = other_audio[other_start:other_finish]
+    similarity = left @ right.T
+    candidates = []
+    for offset in range(-len(left) + 40, len(right) - 39):
+        a = max(0, -offset)
+        b = max(0, offset)
+        length = min(len(left) - a, len(right) - b)
+        sound = similarity[a + np.arange(length), b + np.arange(length)]
+        picture = (images[start + a:start + a + length] == other_images[other_start + b:other_start + b + length]).mean(axis=1)
+        matches = (sound > .965) & (picture > .93)
+        # Only bridge a one-second codec or animation mismatch.
+        matches[1:-1] |= matches[:-2] & matches[2:]
+        changes = np.diff(np.r_[False, matches, False].astype(int))
+        for lo, hi in zip(np.where(changes == 1)[0], np.where(changes == -1)[0]):
+            if 40 <= hi - lo <= (240 if ending else 200) and (sound[lo:hi] > .965).mean() >= .90:
+                absolute = start + a + lo
+                end = start + a + hi
+                if ending and end < duration - 360:
+                    continue
+                if not ending and absolute > duration * .5:
+                    continue
+                candidates.append((hi - lo, float(sound[lo:hi].mean()), absolute, min(end, duration)))
+    if not candidates:
+        return None
+    _, _, start_at, end_at = max(candidates)
+    return {'startAt': float(start_at), 'endAt': float(end_at)}
+
+
+def transcribe(audio, model):
+    segments, _ = model.transcribe(str(audio), language='ru', beam_size=5, word_timestamps=True,
+        vad_filter=True, condition_on_previous_text=False, hallucination_silence_threshold=2)
+    transcript, words = [], []
+    for segment in segments:
+        if segment.no_speech_prob > .6 or segment.avg_logprob < -1:
+            continue
+        text = segment.text.strip()
+        if text and segment.end > segment.start:
+            transcript.append({'startAt': segment.start, 'endAt': segment.end, 'text': text})
+        for word in segment.words or []:
+            if word.probability >= .55:
+                words.append({'startAt': word.start, 'endAt': word.end, 'text': word.word})
+    return transcript, words
+
+
+def spoken_ads(transcript, words, duration):
+    ads = []
+    for index, cue in enumerate(transcript):
+        if not BRAND.search(cue['text']):
+            continue
+        start, end = cue['startAt'], cue['endAt']
+        if not COMMERCIAL.search(cue['text']):
+            # A name on its own is muted only over the spoken phrase.
+            found = []
+            nearby = [w for w in words if w['startAt'] >= start and w['endAt'] <= end + .1]
+            for position in range(len(nearby)):
+                for length in range(1, 6):
+                    group = nearby[position:position + length]
+                    if group and BRAND.search(' '.join(w['text'] for w in group)):
+                        found.append((group[0]['startAt'], group[-1]['endAt']))
+            if found:
+                start, end = min(found, key=lambda value: value[1] - value[0])
+        # Extend across adjacent commercial sentences, never through dialogue.
+        for direction in (-1, 1):
+            cursor = index + direction
+            while 0 <= cursor < len(transcript):
+                other = transcript[cursor]
+                gap = start - other['endAt'] if direction < 0 else other['startAt'] - end
+                if gap > 1.5 or not (COMMERCIAL.search(other['text']) or BRAND.search(other['text'])):
+                    break
+                start, end = min(start, other['startAt']), max(end, other['endAt'])
+                if end - start > 100:
+                    break
+                cursor += direction
+        start, end = max(0, start - .15), min(duration, end + .25)
+        if end - start < 1.2:
+            start, end = max(0, start - .5), min(duration, end + .5)
+        if end - start > 175:
+            continue
+        if ads and start <= ads[-1]['endAt']:
+            ads[-1]['endAt'] = max(ads[-1]['endAt'], end)
+        else:
+            ads.append({'startAt': start, 'endAt': end, 'action': 'mute', 'brand': '1xbet', 'confidence': .96, 'evidence': 'speech'})
+    return ads
+
+
+def ocr_frame(video, second, directory):
+    from PIL import Image
+    image = directory / 'frame.png'
+    run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', str(second),
+        '-i', str(video), '-vf', 'scale=1152:-2', '-frames:v', '1', str(image)], timeout=30)
+    text = run(['tesseract', str(image), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+    with Image.open(image) as picture:
+        width, height = picture.size
+        # A full-screen graphic needs a predominantly flat promotional backdrop.
+        colors = picture.convert('RGB').resize((96, 54)).quantize(colors=8).getcolors()
+        flat = max(count for count, _ in colors) / (96 * 54) > .45
+    words = [row for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip() and float(row.get('conf', '-1')) >= 60]
+    all_text = ' '.join(row['text'] for row in words)
+    brand = BRAND.search(all_text)
+    central = any(BRAND.search(row['text']) and int(row['width']) > width * .25 and int(row['height']) > height * .06 and height * .15 < int(row['top']) < height * .8 for row in words)
+    return bool(brand and central and flat and len(COMMERCIAL.findall(all_text)) >= 2)
+
+
+def distinguish_insertions(video, ads, duration, directory):
+    """Promote mute to skip only with full-screen ad text and both scene cuts."""
+    for ad in ads:
+        start, end = ad['startAt'], ad['endAt']
+        if end - start > 110:
+            continue
+        candidates = [second for value in range(int(min(duration, end + 6) - max(0, start - 6)) + 1) if (second := max(0, start - 6) + value) < duration - .1]
+        marks = [(second, ocr_frame(video, second, directory)) for second in candidates]
+        groups, active = [], []
+        for second, positive in marks:
+            if positive:
+                active.append(second)
+            elif active:
+                groups.append(active)
+                active = []
+        if active:
+            groups.append(active)
+        group = next((group for group in groups if len(group) >= 3 and group[0] <= start + 1 and group[-1] >= end - 1), None)
+        if not group:
+            continue
+        # One-second OCR samples do not define exact insertion boundaries. Scene
+        # cuts at both ends independently provide the actual seek interval.
+        result = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'info', '-nostdin', '-ss', str(max(0, group[0] - 3)),
+            '-i', str(video), '-t', str(group[-1] - group[0] + 7), '-vf', "select='gt(scene,0.5)',showinfo", '-an', '-f', 'null', '-'], capture_output=True, timeout=60)
+        origin = max(0, group[0] - 3)
+        cuts = [origin + float(value) for value in re.findall(r'pts_time:([\d.]+)', result.stderr.decode('utf-8', errors='replace'))]
+        before = [cut for cut in cuts if group[0] - 1.2 <= cut <= group[0] + .2 and cut <= start]
+        after = [cut for cut in cuts if group[-1] - .2 <= cut <= group[-1] + 1.2 and cut >= end]
+        if before and after and 2 < min(after) - max(before) <= 120:
+            ad.update(startAt=max(before), endAt=min(after), action='skip', confidence=.99, evidence='fullscreen-ocr-and-speech')
+    return ads
+
+
+def process(job, backend, directory, model):
+    video, audio = extract(backend, job['sources'], directory, 'episode')
+    first = fingerprints(video, audio)
+    duration = first[0]
+    transcript, words = transcribe(audio, model)
+    transcript = [dict(cue, endAt=min(cue['endAt'], duration)) for cue in transcript if cue['startAt'] < duration]
+    opening, ending = None, None
+    has_marker = lambda value: value and value.get('endAt', 0) > value.get('startAt', 0) + 2
+    if job.get('neighbor') and (not has_marker(job.get('opening')) or not has_marker(job.get('ending'))):
+        try:
+            other_video, other_audio = extract(backend, job['neighbor']['sources'], directory, 'neighbor')
+            second = fingerprints(other_video, other_audio)
+            opening = repeated_section(first, second)
+            ending = repeated_section(first, second, ending=True)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            print('Neighbor comparison unavailable; retaining only confirmed source markers.')
+    ads = distinguish_insertions(video, spoken_ads(transcript, words, duration), duration, directory)
+    return {'version': 1, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': transcript}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--jobs', type=int, default=1)
+    parser.add_argument('--seed', default='')
+    args = parser.parse_args()
+    backend = os.environ.get('YORU_BACKEND', 'https://yoru-api.vercel.app').rstrip('/')
+    secret = os.environ['YORU_ANALYSIS_SECRET']
+    if urllib.parse.urlsplit(backend).scheme != 'https':
+        raise ValueError('HTTPS backend required')
+    if args.seed:
+        alias, provider, number = args.seed.split(':')
+        api(backend, secret, 'enqueue', {'alias': alias, 'provider': provider, 'episode': float(number)})
+    else:
+        # Preload a recent release even when nobody has requested playback yet.
+        provider = ['anilibria', 'dreamcast', 'anidub'][datetime.now(timezone.utc).hour % 3]
+        try:
+            api(backend, secret, 'preload', {'provider': provider})
+        except (urllib.error.URLError, TimeoutError):
+            print(f'Preloading {provider} unavailable; continuing existing jobs.', flush=True)
+    model = None
+    failures = 0
+    for _ in range(min(3, max(1, args.jobs))):
+        response = api(backend, secret, 'claim', {})
+        job = response.get('job')
+        if not job:
+            print('No available analysis job.')
+            break
+        print(f"Analyzing {job['alias']} / {job['provider']} / episode {job['number']}", flush=True)
+        try:
+            if model is None:
+                from faster_whisper import WhisperModel
+                model = WhisperModel(os.environ.get('YORU_WHISPER_MODEL', 'small'), device='cpu', compute_type='int8', cpu_threads=2, num_workers=1)
+            with tempfile.TemporaryDirectory(prefix='yoru-analysis-') as temporary:
+                result = process(job, backend, Path(temporary), model)
+                api(backend, secret, 'complete', {'key': job['key'], 'lease': job['lease'], 'result': result})
+                print(json.dumps({'complete': True, 'key': job['key'], 'duration': result['duration'], 'opening': result['opening'], 'ending': result['ending'], 'ads': len(result['ads']), 'subtitleCues': len(result['transcript'])}), flush=True)
+        except Exception as error:
+            failures += 1
+            print(f'Analysis failed: {type(error).__name__}; job returned for a bounded retry.', flush=True)
+            api(backend, secret, 'fail', {'key': job['key'], 'lease': job['lease']})
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()

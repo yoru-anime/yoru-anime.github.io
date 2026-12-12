@@ -12,3 +12,4 @@ public-url.txt
 !.env.example
 dist/
 .vercel/
+__pycache__/

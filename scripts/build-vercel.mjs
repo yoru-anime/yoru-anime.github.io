@@ -10,6 +10,7 @@ if (process.env.VERCEL === '1') {
     await database.transaction(async transaction => {
       await transaction.query('SELECT COUNT(*) FROM users');
       await transaction.query('SELECT COUNT(*) FROM libraries');
+      await transaction.query('SELECT key FROM media_analysis LIMIT 1');
     });
     console.log('Verified production database TLS, repeated queries and transactions.');
   } finally { await database.close(); }

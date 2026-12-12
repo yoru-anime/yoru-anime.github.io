@@ -1,0 +1,56 @@
+name: Analyze episode audio and video
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Optional verified release: alias:provider:episode'
+        required: false
+        type: string
+      jobs:
+        description: 'Episodes to process (1-3)'
+        default: '1'
+        type: choice
+        options: ['1', '2', '3']
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-analysis
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      YORU_BACKEND: https://yoru-api.vercel.app
+      YORU_ANALYSIS_SECRET: ${{ secrets.YORU_ANALYSIS_SECRET }}
+      YORU_WHISPER_MODEL: small
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      SEED: ${{ inputs.seed }}
+      JOBS: ${{ inputs.jobs || '3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: whisper-small-v1
+      - name: Install server tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg tesseract-ocr tesseract-ocr-rus
+          python -m pip install -r worker/requirements.txt
+      - name: Analyze queued episodes
+        run: |
+          python -m unittest discover -s worker -p 'test_*.py'
+          python worker/analyze.py --jobs "$JOBS" --seed "$SEED"
