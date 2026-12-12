@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from analyze import spoken_ads, repeated_section, verify_duration, download_playlist
+from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
@@ -44,11 +44,52 @@ class AnalysisTest(unittest.TestCase):
             {'startAt': 26.18, 'endAt': 29.36, 'text': 'Один клик, один XBED.'},
             {'startAt': 33.87, 'endAt': 37, 'text': 'Так вот, дальнобойная магия.'},
         ]
-        ad, = spoken_ads(cues, [], 1600)
+        words = [{'startAt': 27.7, 'endAt': 28, 'text': 'один'}, {'startAt': 28, 'endAt': 29.36, 'text': 'XBED'}]
+        ad, = spoken_ads(cues, words, 1600)
         self.assertEqual(ad['action'], 'mute')
         self.assertAlmostEqual(ad['startAt'], 8.39)
         self.assertAlmostEqual(ad['endAt'], 29.61)
         self.assertEqual(spoken_ads([{'startAt': 1, 'endAt': 4, 'text': 'Один икс — это неизвестное число.'}], [], 100), [])
+
+    def test_full_campaign_includes_its_intro_but_not_unrelated_dialogue(self):
+        cues = [
+            {'startAt': 2.64, 'endAt': 6.5, 'text': 'У меня такая сложная работа, но я так люблю простые вещи.'},
+            {'startAt': 8.54, 'endAt': 25.26, 'text': 'Одно движение, одно нажатие, одно прикосновение, одна любовь.'},
+            {'startAt': 26.18, 'endAt': 29.36, 'text': 'Один клик, один XBED.'},
+            {'startAt': 33.87, 'endAt': 37, 'text': 'Так вот, дальнобойная магия.'},
+        ]
+        ad, = spoken_ads(cues, [], 1600)
+        self.assertAlmostEqual(ad['startAt'], 2.49)
+        self.assertAlmostEqual(ad['endAt'], 29.61)
+        def ocr(_, second, __):
+            return 28.9 <= second <= 29.6
+        cuts = subprocess.CompletedProcess([], 0, stderr=b'pts_time:4.155125')
+        with tempfile.TemporaryDirectory() as directory, patch('analyze.ocr_frame', side_effect=ocr), patch('analyze.subprocess.run', return_value=cuts):
+            completed, = distinguish_insertions(Path('video.mp4'), [dict(ad)], 1600, Path(directory), cues)
+            self.assertEqual(completed['action'], 'skip')
+            self.assertEqual(completed['startAt'], 0)
+            self.assertAlmostEqual(completed['endAt'], 30.155125)
+            story = [{'startAt': .2, 'endAt': 1.4, 'text': 'Нам пора идти к воротам.'}, *cues]
+            conservative, = distinguish_insertions(Path('video.mp4'), [dict(ad)], 1600, Path(directory), story)
+            self.assertEqual(conservative['action'], 'mute')
+        with tempfile.TemporaryDirectory() as directory, patch('analyze.ocr_frame', side_effect=ocr), patch('analyze.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stderr=b'')):
+            conservative, = distinguish_insertions(Path('video.mp4'), [dict(ad)], 1600, Path(directory), cues)
+            self.assertEqual(conservative['action'], 'mute')
+
+    def test_cyrillic_promotional_card_needs_a_large_logo_and_copy(self):
+        from PIL import Image
+        header = 'text\tconf\tleft\ttop\twidth\theight\n'
+        logo = '1ХВЕТ\t90\t350\t200\t380\t90\n'
+        copy = 'PROFESSIONALBETTING\t90\t350\t300\t380\t25\n'
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'card.png'
+            Image.new('RGB', (1152, 648), '#00315a').save(image)
+            self.assertTrue(promotional_graphic(image, header + logo + copy))
+            self.assertFalse(promotional_graphic(image, header + logo))
+            self.assertFalse(promotional_graphic(image, header + '1ХВЕТ\t90\t920\t30\t180\t40\n' + copy))
+            noise = np.random.default_rng(29).integers(0, 256, (648, 1152, 3), dtype=np.uint8)
+            Image.fromarray(noise).save(image)
+            self.assertFalse(promotional_graphic(image, header + logo + copy))
 
     def test_quarter_second_repetition_retains_precise_offset(self):
         rng = np.random.default_rng(81)

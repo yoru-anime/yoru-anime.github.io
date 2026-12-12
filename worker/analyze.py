@@ -16,9 +16,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)\s*(?:[xх]|икс|экс)\s*(?:bet|bed|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
+BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)\s*(?:[xх]|икс|экс)\s*(?:bet|bed|вет|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
 COMMERCIAL = re.compile(r"промокод|бонус|букмекер|ставк|регистр|выигрыш|фрибет|депозит|коэффициент|переходи|ссылк|promo|bonus|betting|register", re.I)
-PROMOTIONAL_COPY = re.compile(r"один клик|одно движение.+одно нажатие|одно прикосновение.+одна любовь", re.I)
+PROMOTIONAL_COPY = re.compile(r"один клик|одно движение.+одно нажатие|одно прикосновение.+одна любовь|сложная работа.+люблю простые вещи", re.I)
 
 
 def run(arguments, timeout=1200):
@@ -236,7 +236,7 @@ def spoken_ads(transcript, words, duration):
         if not BRAND.search(cue['text']):
             continue
         start, end = cue['startAt'], cue['endAt']
-        if not COMMERCIAL.search(cue['text']):
+        if not (COMMERCIAL.search(cue['text']) or PROMOTIONAL_COPY.search(cue['text'])):
             # A name on its own is muted only over the spoken phrase.
             found = []
             nearby = [w for w in words if w['startAt'] >= start and w['endAt'] <= end + .1]
@@ -253,7 +253,8 @@ def spoken_ads(transcript, words, duration):
             while 0 <= cursor < len(transcript):
                 other = transcript[cursor]
                 gap = start - other['endAt'] if direction < 0 else other['startAt'] - end
-                if gap > 1.5 or not (COMMERCIAL.search(other['text']) or BRAND.search(other['text']) or PROMOTIONAL_COPY.search(other['text'])):
+                maximum_gap = 2.5 if PROMOTIONAL_COPY.search(other['text']) else 1.5
+                if gap > maximum_gap or not (COMMERCIAL.search(other['text']) or BRAND.search(other['text']) or PROMOTIONAL_COPY.search(other['text'])):
                     break
                 start, end = min(start, other['startAt']), max(end, other['endAt'])
                 if end - start > 100:
@@ -271,31 +272,36 @@ def spoken_ads(transcript, words, duration):
     return ads
 
 
-def ocr_frame(video, second, directory):
+def promotional_graphic(image, text):
+    """A large central logo and advertising copy; corner watermarks do not pass."""
     from PIL import Image
+    import numpy as np
+    with Image.open(image) as picture:
+        width, height = picture.size
+        pixels = np.asarray(picture.convert('RGB').resize((192, 108)), dtype=np.int16)
+        edges = [(np.abs(np.diff(pixels, axis=axis)).max(axis=2) > 25).mean() for axis in (0, 1)]
+        flat = sum(edges) / len(edges) < .08
+    words = [row for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip() and float(row.get('conf', '-1')) >= 60]
+    central = any(BRAND.search(row['text']) and int(row['width']) > width * .25 and int(row['height']) > height * .06 and height * .15 < int(row['top']) < height * .8 for row in words)
+    copy = COMMERCIAL.search(' '.join(row['text'] for row in words))
+    return bool(central and flat and copy)
+
+
+def ocr_frame(video, second, directory):
     image = directory / 'frame.png'
     run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', str(second),
         '-i', str(video), '-vf', 'scale=1152:-2', '-frames:v', '1', str(image)], timeout=30)
     text = run(['tesseract', str(image), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
-    with Image.open(image) as picture:
-        width, height = picture.size
-        # A full-screen graphic needs a predominantly flat promotional backdrop.
-        colors = picture.convert('RGB').resize((96, 54)).quantize(colors=8).getcolors()
-        flat = max(count for count, _ in colors) / (96 * 54) > .45
-    words = [row for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip() and float(row.get('conf', '-1')) >= 60]
-    all_text = ' '.join(row['text'] for row in words)
-    brand = BRAND.search(all_text)
-    central = any(BRAND.search(row['text']) and int(row['width']) > width * .25 and int(row['height']) > height * .06 and height * .15 < int(row['top']) < height * .8 for row in words)
-    return bool(brand and central and flat and len(COMMERCIAL.findall(all_text)) >= 2)
+    return promotional_graphic(image, text)
 
 
-def distinguish_insertions(video, ads, duration, directory):
-    """Promote mute to skip only with full-screen ad text and both scene cuts."""
+def distinguish_insertions(video, ads, duration, directory, transcript=()):
+    """Require promotional speech, a full-screen card and verified boundaries."""
     for ad in ads:
         start, end = ad['startAt'], ad['endAt']
         if end - start > 110:
             continue
-        candidates = [second for value in range(int(min(duration, end + 6) - max(0, start - 6)) + 1) if (second := max(0, start - 6) + value) < duration - .1]
+        candidates = [second for value in range(int((min(duration, end + 6) - max(0, start - 6)) * 2) + 1) if (second := max(0, start - 6) + value * .5) < duration - .1]
         marks = [(second, ocr_frame(video, second, directory)) for second in candidates]
         groups, active = [], []
         for second, positive in marks:
@@ -306,17 +312,34 @@ def distinguish_insertions(video, ads, duration, directory):
                 active = []
         if active:
             groups.append(active)
-        group = next((group for group in groups if len(group) >= 3 and group[0] <= start + 1 and group[-1] >= end - 1), None)
+        # A pre-roll can end with a short full-screen brand card. Accept the
+        # video origin as its entry boundary only when ALL preceding speech is
+        # explicit commercial copy, starting in the first four seconds. A story
+        # sentence before an advert or a logo watermark cannot satisfy this.
+        prefix = [cue for cue in transcript if cue['startAt'] < end]
+        preroll = start <= 4 and 8 <= end <= 75 and len(prefix) >= 2 and all(
+            COMMERCIAL.search(cue['text']) or PROMOTIONAL_COPY.search(cue['text']) for cue in prefix)
+        group = next((group for group in reversed(groups) if len(group) >= 2 and group[-1] - group[0] >= .5 and group[-1] >= end - 1 and (preroll or len(group) >= 3 and group[0] <= start + 1)), None)
         if not group:
             continue
-        # One-second OCR samples do not define exact insertion boundaries. Scene
+        # OCR samples do not define exact insertion boundaries. Scene
         # cuts at both ends independently provide the actual seek interval.
         result = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'info', '-nostdin', '-ss', str(max(0, group[0] - 3)),
             '-i', str(video), '-t', str(group[-1] - group[0] + 7), '-vf', "select='gt(scene,0.5)',showinfo", '-an', '-f', 'null', '-'], capture_output=True, timeout=60)
         origin = max(0, group[0] - 3)
+        if result.returncode:
+            continue
         cuts = [origin + float(value) for value in re.findall(r'pts_time:([\d.]+)', result.stderr.decode('utf-8', errors='replace'))]
         before = [cut for cut in cuts if group[0] - 1.2 <= cut <= group[0] + .2 and cut <= start]
         after = [cut for cut in cuts if group[-1] - .2 <= cut <= group[-1] + 1.2 and cut >= end]
+        if preroll and after:
+            boundary = min(after)
+            if not any(cue['startAt'] < boundary and not (COMMERCIAL.search(cue['text']) or PROMOTIONAL_COPY.search(cue['text'])) for cue in transcript):
+                # Require the card to disappear at the verified cut, rather than
+                # choosing a cut somewhere inside the promotional animation.
+                if not ocr_frame(video, min(duration - .1, boundary + .1), directory):
+                    ad.update(startAt=0, endAt=boundary, action='skip', confidence=.99, evidence='fullscreen-ocr-and-speech')
+                    continue
         if before and after and 2 < min(after) - max(before) <= 120:
             ad.update(startAt=max(before), endAt=min(after), action='skip', confidence=.99, evidence='fullscreen-ocr-and-speech')
     return ads
@@ -342,8 +365,8 @@ def process(job, backend, directory, model):
         except (RuntimeError, subprocess.TimeoutExpired):
             print('Neighbor comparison unavailable; retaining only confirmed source markers.')
     print('Checking advertising speech and full-screen insertions.', flush=True)
-    ads = distinguish_insertions(video, spoken_ads(transcript, words, duration), duration, directory)
-    return {'version': 2, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': transcript}
+    ads = distinguish_insertions(video, spoken_ads(transcript, words, duration), duration, directory, transcript)
+    return {'version': 3, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': transcript}
 
 
 def main():

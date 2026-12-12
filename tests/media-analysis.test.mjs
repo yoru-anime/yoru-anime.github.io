@@ -6,7 +6,7 @@ import { createAgeAccess } from '../lib/age-access.mjs';
 import { createMediaRelay } from '../lib/media.mjs';
 
 const episode = { provider: 'dreamcast', sourceUrl: 'https://dreamerscast.com/home/release/1-fixture', number: 1, age: '18+', sources: { 480: 'https://play.dreamerscast.com/hls/fixture/480.m3u8?session=1' } };
-const result = { version: 2, duration: 1440, opening: { startAt: 20, endAt: 109 }, ending: { startAt: 1300, endAt: 1390 }, ads: [{ startAt: 9, endAt: 17, action: 'mute', brand: '1xbet', confidence: .96 }], transcript: [{ startAt: 10, endAt: 12, text: 'Слова <script> & текст' }] };
+const result = { version: 3, duration: 1440, opening: { startAt: 20, endAt: 109 }, ending: { startAt: 1300, endAt: 1390 }, ads: [{ startAt: 9, endAt: 17, action: 'mute', brand: '1xbet', confidence: .96 }], transcript: [{ startAt: 10, endAt: 12, text: 'Слова <script> & текст' }] };
 
 test('analysis identities isolate studios, episodes and changed source paths while ignoring expiring query tokens', () => {
   assert.equal(analysisKey(episode), analysisKey({ ...episode, sources: { 480: episode.sources[480].replace('session=1', 'session=2') } }));

@@ -12,7 +12,7 @@ await buildPages({ outputDirectory: directory, deployment: { siteOrigin: site, b
 const home = JSON.parse(await readFile(path.join(ROOT, 'data/home.json'), 'utf8'));
 const sources = { 480: '/media/test-480', 720: '/media/test-720' };
 const release = { ...home.popular[0], provider: 'anilibria', age: '18+', ageConfirmationRequired: true, members: [], episodes: [1, 2].map(number => ({ number, duration: 1440, name: `Серия ${number}`, sources })) };
-const analysis = { status: 'ready', version: 2, key: 'a'.repeat(64), duration: 1440, opening: { startAt: 31.5, endAt: 119.75 }, ending: { startAt: 1290, endAt: 1381.25 }, ads: [{ startAt: 10, endAt: 15, action: 'mute' }, { startAt: 40, endAt: 52.25, action: 'skip' }], subtitles: '/data/subtitles/test.vtt' };
+const analysis = { status: 'ready', version: 3, key: 'a'.repeat(64), duration: 1440, opening: { startAt: 31.5, endAt: 119.75 }, ending: { startAt: 1290, endAt: 1381.25 }, ads: [{ startAt: 10, endAt: 15, action: 'mute' }, { startAt: 40, endAt: 52.25, action: 'skip' }], subtitles: '/data/subtitles/test.vtt' };
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true });
 const report = { checks: [], errors: [] };
 const check = label => { report.checks.push(label); console.log(`OK ${label}`); };
