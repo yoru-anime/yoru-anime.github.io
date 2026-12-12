@@ -27,9 +27,9 @@ import { appendVary, createFrontendAccess } from './lib/frontend-access.mjs';
 import { createHostedAccess, createVercelAccess, isSecureRequest } from './lib/hosting.mjs';
 
 const serverless = process.env.VERCEL === '1';
-const hosted = serverless ? createVercelAccess() : createHostedAccess();
-const tls = hosted ? null : await getTLS();
 const deployment = await readDeployment();
+const hosted = serverless ? createVercelAccess(process.env, { backendOrigin: deployment.backendOrigin }) : createHostedAccess();
+const tls = hosted ? null : await getTLS();
 const frontendAccess = createFrontendAccess(deployment.siteOrigin);
 const accounts = await createAccounts(path.join(process.env.YORU_DATA_DIR || path.join(ROOT, 'private'), 'accounts.sqlite'), { frontendOrigin: deployment.siteOrigin, passwordJobs: hosted ? 1 : 2, databaseUrl: process.env.YORU_DATABASE_URL || '', initializeDatabase: !serverless });
 const signingSecret = process.env.YORU_MEDIA_SECRET ? Buffer.from(process.env.YORU_MEDIA_SECRET, 'hex') : randomBytes(32);

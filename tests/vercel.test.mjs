@@ -20,6 +20,18 @@ test('Vercel access requires platform mode, the production host, HTTPS and the p
   assert.equal(isSecureRequest(req), true);
 });
 
+test('a configured backend domain works alongside the original host without accepting arbitrary aliases', () => {
+  const environment = { VERCEL: '1', YORU_PUBLIC_ORIGIN: 'https://yoru-api.vercel.app', YORU_DATABASE_URL: 'postgresql://example.invalid/postgres', YORU_MEDIA_SECRET: 'ab'.repeat(32) };
+  const hosting = createVercelAccess(environment, { backendOrigin: 'https://yoru-anime-api.vercel.app' });
+  const request = host => ({ headers: { host, 'x-forwarded-proto': 'https', 'x-vercel-forwarded-for': '203.0.113.25' }, socket: {} });
+  for (const host of ['yoru-api.vercel.app', 'yoru-anime-api.vercel.app']) assert.equal(hosting.check(request(host)), null);
+  for (const host of ['unrelated.vercel.app', 'yoru-anime-api.vercel.app.evil.example', 'yoru-anime-api.vercel.app:444']) assert.equal(hosting.check(request(host)).status, 421);
+  const insecure = request('yoru-anime-api.vercel.app');
+  insecure.headers['x-forwarded-proto'] = 'http';
+  assert.equal(hosting.check(insecure).status, 426);
+  assert.throws(() => createVercelAccess(environment, { backendOrigin: 'http://yoru-anime-api.vercel.app' }));
+});
+
 test('stable media signing lets another serverless instance open cached release URLs', () => {
   const secret = Buffer.from('cd'.repeat(32), 'hex');
   const first = createMediaRelay(secret);

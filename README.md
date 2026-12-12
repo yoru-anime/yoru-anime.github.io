@@ -156,7 +156,7 @@ npm.cmd run test:voices-browser
 
 ## GitHub и Pages
 
-Исходный код хранится в [yoru-anime/yoru-anime.github.io](https://github.com/yoru-anime/yoru-anime.github.io), ветка `main`. [GitHub Pages](https://yoru-anime.github.io/) — основной адрес интерфейса; сайт публикуется из ветки `gh-pages`. Сервер Vercel обслуживает каталог, аккаунты и видео. Сборка содержит только HTML, скрипты приложения и плеера, изображения, шрифты и hls.js; `.nojekyll` отключает обработку Jekyll.
+Исходный код хранится в [yoru-anime/yoru-anime.github.io](https://github.com/yoru-anime/yoru-anime.github.io), ветка `main`. [GitHub Pages](https://yoru-anime.github.io/) — основной адрес интерфейса; сайт публикуется из ветки `gh-pages`. Сервер `https://yoru-anime-api.vercel.app` обслуживает каталог, аккаунты и видео. Этот домен того же проекта заменяет прежний `yoru-api.vercel.app`, для которого воспроизводились тайм-ауты соединения с частью адресов Vercel. Сервер принимает только исходный хост из окружения и точный `backendOrigin` из конфигурации; остальные домены отклоняются. База и ключи общие, но после смены домена потребуется повторный вход из-за привязки cookie к хосту. Сборка содержит только HTML, скрипты приложения и плеера, изображения, шрифты и hls.js; `.nojekyll` отключает обработку Jekyll.
 
 ```powershell
 npm.cmd run build:pages

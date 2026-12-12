@@ -424,7 +424,7 @@ def main():
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--seed', default='')
     args = parser.parse_args()
-    backend = os.environ.get('YORU_BACKEND', 'https://yoru-api.vercel.app').rstrip('/')
+    backend = os.environ.get('YORU_BACKEND', 'https://yoru-anime-api.vercel.app').rstrip('/')
     secret = os.environ['YORU_ANALYSIS_SECRET']
     if urllib.parse.urlsplit(backend).scheme != 'https':
         raise ValueError('HTTPS backend required')
