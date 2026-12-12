@@ -80,7 +80,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await ready('dreamcast', 2);
   check('Reload preserves the independent Dream Cast release, studio and episode', await playback());
-  await page.evaluate(() => navigate('/watch/sousou-no-frieren?episode=2'));
+  await page.evaluate(() => navigate('/watch/sousou-no-frieren?episode=2&voice=anilibria'));
   await page.waitForFunction(alias => document.querySelector('#main .release-recovery') || state.player?.release.alias === alias && document.querySelector('#voice-select'), alias, { timeout: 50_000 });
   report.recoveredPlayback = Boolean(await page.locator('#main .release-recovery').count());
   if (report.recoveredPlayback) {
