@@ -1,11 +1,14 @@
 'use strict';
-const PLAYER_SCRIPT_URL = '/player.js?v=838f3dd94821dc48';
+const PLAYER_SCRIPT_URL = '/player.js?v=7bc97f1f686a64e5';
 ;
 'use strict';
 
 const deploymentConfig = JSON.parse(document.getElementById('deployment-config')?.textContent || '{}');
 const BACKEND_ORIGIN = deploymentConfig.backendOrigin ? new URL(deploymentConfig.backendOrigin).origin : location.origin;
 const CROSS_ORIGIN_BACKEND = BACKEND_ORIGIN !== location.origin;
+let adultConfirmation = null;
+try { adultConfirmation = JSON.parse(sessionStorage.getItem('yoru.adult.v1') || 'null'); } catch {}
+const adultToken = () => adultConfirmation?.expiresAt > Date.now() ? adultConfirmation.token : '';
 
 function backendURL(route) {
   const url = new URL(route, BACKEND_ORIGIN);
@@ -25,12 +28,20 @@ function backendFetch(route, options = {}) {
   const url = backendURL(route);
   const headers = new Headers(backendHeaders());
   new Headers(options.headers).forEach((value, name) => headers.set(name, value));
+  if (adultToken()) headers.set('X-Yoru-Age', adultToken());
   return fetch(url, { ...options, headers, credentials: new URL(url).pathname.startsWith('/account/') ? 'include' : 'omit' });
+}
+
+function playbackURL(route) {
+  const url = new URL(backendURL(route));
+  if (adultToken()) url.searchParams.set('age', adultToken());
+  return url.href;
 }
 
 function setupMediaRequest(xhr, url) {
   if (new URL(url).origin !== BACKEND_ORIGIN) return;
   for (const [name, value] of Object.entries(backendHeaders())) xhr.setRequestHeader(name, value);
+  if (adultToken()) xhr.setRequestHeader('X-Yoru-Age', adultToken());
 }
 
 ;
@@ -211,7 +222,7 @@ function isFavorite(alias) {
 }
 
 function summary(release) {
-  const { episodes, members, restriction, stale, voiceContext, voiceContextExpiresAt, ...item } = release;
+  const { episodes, members, restriction, stale, voiceContext, voiceContextExpiresAt, analysis, ageConfirmationRequired, ...item } = release;
   return item;
 }
 
@@ -251,6 +262,7 @@ async function request(url, { timeout = 20_000, attempts = 2, signal } = {}) {
       if (!response.ok || !data) {
         const error = new Error(data?.error || 'Сервер не передал данные. Попробуй открыть страницу ещё раз.');
         error.status = response.status;
+        error.code = data?.code;
         error.retryable = response.status >= 500 || !data;
         throw error;
       }
@@ -460,6 +472,7 @@ function animeCard(item, { catalog = false } = {}) {
     <button type="button" class="poster-button" data-action="${legacy ? 'find-anime' : 'details'}" data-alias="${alias}" aria-label="Подробнее: ${escapeHTML(item.name)}">
       <img src="${escapeHTML(legacy ? '/assets/favicon.svg' : item.poster || '/assets/favicon.svg')}" alt="${escapeHTML(item.name)}" loading="lazy" decoding="async" width="350" height="500">
       ${item.rating ? `<span class="card-rating">${icon('star')}${Number(item.rating).toFixed(1)}</span>` : ''}
+      ${/18\s*\+|21\s*\+|^R\+|^Rx/i.test(item.age || '') ? '<span class="card-age">18+</span>' : ''}
       <span class="poster-play">${icon('play')}</span>
       <span class="card-episodes">${icon('film')}${item.total ? item.type === 'Фильм' ? 'Полный фильм' : `${escapeHTML(item.total)} ${plural(item.total, ['серия', 'серии', 'серий'])}` : item.ongoing ? 'Онгоинг' : 'Скоро'}</span>
       ${item.ongoing ? '<span class="card-ongoing" title="Онгоинг"></span>' : ''}
@@ -806,6 +819,10 @@ async function renderWatch(alias, params, requestId) {
       main.innerHTML = `${emptyState('Серии ещё не доступны', 'Источник ограничил просмотр этого релиза. Подробности можно посмотреть на странице студии.', 'film', '', '')}<div class="section-head"><a class="button secondary" href="#/anime/${escapeHTML(alias)}">${icon('arrow-left')}К описанию аниме</a><a class="button primary" href="${escapeHTML(release.sourceUrl)}" target="_blank" rel="noopener noreferrer">Открыть ${escapeHTML(release.voice || 'AniLibria')}${icon('arrow-up-right')}</a></div>`;
       return;
     }
+    if ((release.ageConfirmationRequired ?? (!release.age || /18\s*\+|21\s*\+|^R\+|^Rx/i.test(release.age))) && !adultToken()) {
+      renderAgeConfirmation(release);
+      return;
+    }
     main.innerHTML = watchMarkup(release);
     const video = $('#anime-video');
     video.volume = Number.isFinite(Number(state.settings.volume)) ? Math.max(0, Math.min(1, Number(state.settings.volume))) : 0.8;
@@ -829,6 +846,29 @@ async function renderWatch(alias, params, requestId) {
 function playerLoading() {
   return `<span class="spinner"></span><p>Загружаем серию · ${escapeHTML(VOICE_LABELS[state.player?.provider] || 'AniLibria')}…</p>`;
 }
+
+function renderAgeConfirmation(release) {
+  document.title = `Подтверждение возраста — YORU`;
+  main.innerHTML = `<section class="age-confirmation" aria-labelledby="age-title"><span class="age-emblem">18+</span><p class="eyebrow">ПЕРЕД ПРОСМОТРОМ</p><h1 id="age-title">Подтверди свой возраст</h1><p>${/18\s*\+|21\s*\+|^R\+|^Rx|^NC[- ]?17/i.test(release.age || '') ? 'У этого аниме возрастное ограничение 18+.' : 'Возрастной рейтинг выбранной версии не подтверждён. Для просмотра нужно подтвердить совершеннолетие.'}</p><p class="age-release">${escapeHTML(release.name)}</p><form id="age-form"><label>Дата рождения<input type="date" name="birthDate" required min="1900-01-01" max="${new Date().toISOString().slice(0, 10)}" autocomplete="bday"></label><label class="age-checkbox"><input type="checkbox" name="confirmed" required><span>Мне исполнилось 18 лет, подтверждаю верность даты.</span></label><p id="age-error" role="alert"></p><button class="button primary" type="submit">Подтвердить и смотреть${icon('play')}</button></form><a class="section-link" href="#/catalog">Вернуться в каталог</a><small>Подтверждение действует 12 часов в этой вкладке. Дата рождения не сохраняется.</small></section>`;
+}
+
+document.addEventListener('submit', async event => {
+  if (event.target.id !== 'age-form') return;
+  event.preventDefault();
+  const form = event.target;
+  const route = parseRoute().raw;
+  const button = $('button[type="submit"]', form);
+  button.disabled = true;
+  try {
+    const response = await backendFetch('/account/age-confirm', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Yoru-Request': '1' }, body: JSON.stringify({ birthDate: form.elements.birthDate.value, confirmed: form.elements.confirmed.checked }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Не удалось подтвердить возраст.');
+    adultConfirmation = data;
+    try { sessionStorage.setItem('yoru.adult.v1', JSON.stringify(data)); } catch {}
+    if (parseRoute().raw === route) routeChanged();
+  } catch (error) { if (form.isConnected) $('#age-error', form).textContent = error.message; }
+  finally { if (button.isConnected) button.disabled = false; }
+});
 
 function showPlayerStatus(html) {
   const overlay = $('#player-status');
@@ -880,8 +920,10 @@ async function selectEpisode(number, options = {}) {
   player.sourceRefreshed = Boolean(options.recovering);
   player.awaitingVoice = Boolean(options.defer);
   player.provider = provider;
+  player.ageProtected = Boolean(player.release.ageConfirmationRequired);
   const primary = provider === (player.release.provider || 'anilibria');
-  player.episode = { ...base, sources: primary ? base.sources : {}, opening: primary ? base.opening : null, ending: primary ? base.ending : null };
+  clearMediaAnalysis(player);
+  player.episode = { ...base, sources: primary ? base.sources : {}, opening: primary ? base.opening : null, ending: primary ? base.ending : null, analysis: null };
   player.loading = true;
   player.generation++;
   player.hls?.destroy(); player.hls = null;
@@ -911,14 +953,22 @@ async function selectEpisode(number, options = {}) {
       player.episode.sources = resolved.sources;
       player.episode.opening = resolved.opening ?? null;
       player.episode.ending = resolved.ending ?? null;
+      player.episode.analysis = resolved.analysis || null;
+      player.ageProtected ||= !resolved.age || /18\s*\+|21\s*\+|^R\+|^Rx|^NC[- ]?17/i.test(resolved.age);
       player.sourceUrl = resolved.sourceUrl;
     } catch (error) {
       if (state.player !== player || selection !== player.selection) return;
+      if (error.code === 'AGE_REQUIRED') {
+        const route = parseRoute(); route.params.set('voice', provider);
+        history.replaceState(null, '', `#${route.pathname}?${route.params}`);
+        teardownPlayer(); renderAgeConfirmation(player.release); return false;
+      }
       if (previous?.episode && previous.provider !== provider) {
         player.provider = previous.provider; player.episode = previous.episode; player.sourceUrl = previous.sourceUrl;
         paintVoices(player);
         $('#quality-select').disabled = false;
         attachSource(previous.quality, { resume: previous.resume, playing: previous.playing });
+        loadMediaAnalysis(player);
         toast(error.message);
       } else showPlayerError(error.message);
       return false;
@@ -933,6 +983,7 @@ async function selectEpisode(number, options = {}) {
   paintVoices(player);
   player.video.poster = episode.preview || player.release.poster;
   attachSource(quality, { resume, playing });
+  loadMediaAnalysis(player);
   return true;
 }
 
@@ -1028,7 +1079,7 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   refreshSubtitleMenu(player);
   showPlayerStatus(playerLoading());
   const source = player.episode.sources[quality];
-  const url = source ? backendURL(source) : null;
+  const url = source ? playbackURL(source) : null;
   if (!url) { showPlayerError('Для этой серии пока нет доступного видео. Попробуй другую серию или выбери другую озвучку.'); return; }
   player.video.pause();
   watchPlayerLoad(player);
@@ -1093,6 +1144,7 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
       if (!isCurrent() || !data.fatal) return;
       if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
         const status = data.response?.code || data.networkDetails?.status;
+        if (status === 403 && player.ageProtected && !adultToken()) { const release = player.release; teardownPlayer(); adultConfirmation = null; renderAgeConfirmation(release); return; }
         // startLoad only resumes known levels. A failed initial manifest must
         // resolve a fresh provider URL, which may select another healthy CDN.
         const manifestFailed = String(data.details || '').startsWith('manifest');
@@ -1149,6 +1201,7 @@ function bindPlayerEvents(video) {
     if (state.settings.autoNext) moveEpisode(1);
   });
   video.addEventListener('volumechange', () => {
+    if (state.player?.adMute) return;
     state.settings.volume = video.volume;
     state.settings.muted = video.muted;
     saveStorage(SETTINGS, state.settings);
@@ -1404,7 +1457,7 @@ document.addEventListener('keydown', event => {
   if (!player || detailDialog.open || aboutDialog.open || accountDialog.open) return;
   if (event.code === 'Space' || event.key.toLowerCase() === 'k') { event.preventDefault(); togglePlayback(); }
   if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); seekPlayer(event.key === 'ArrowRight' ? 10 : -10); }
-  if (event.key.toLowerCase() === 'm') player.video.muted = !player.video.muted;
+  if (event.key.toLowerCase() === 'm') togglePlayerMute(player);
   if (event.key.toLowerCase() === 'n') moveEpisode(1);
   if (event.key.toLowerCase() === 'f') {
     togglePlayerFullscreen();

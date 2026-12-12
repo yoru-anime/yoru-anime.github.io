@@ -292,11 +292,12 @@ function seekPlayer(offset) {
 function openingSkip(player = state.player) {
   if (!player?.episode || player.loading || !Number.isFinite(player.video.duration) || player.video.duration <= 0) return null;
   const { currentTime, duration } = player.video;
-  const { startAt, endAt } = player.episode.opening || {};
-  if (Number.isFinite(startAt) && Number.isFinite(endAt) && startAt >= 0 && endAt > startAt + 2 && endAt <= duration) {
-    return currentTime >= startAt && currentTime < endAt - 2 ? { target: endAt, exact: true } : null;
+  for (const type of ['opening', 'ending']) {
+    if (player.analysisMarkers?.has(type) && Math.abs(duration - player.episode.analysis.duration) > 1) continue;
+    const { startAt, endAt } = player.episode[type] || {};
+    if (Number.isFinite(startAt) && Number.isFinite(endAt) && startAt >= 0 && endAt > startAt + 2 && endAt <= duration && currentTime >= startAt && currentTime < endAt - 0.3) return { target: endAt, type };
   }
-  return currentTime < duration - 2 ? { target: Math.min(currentTime + 90, duration), exact: false } : null;
+  return null;
 }
 
 function syncOpeningSkip() {
@@ -305,17 +306,86 @@ function syncOpeningSkip() {
   const skip = openingSkip();
   button.hidden = !skip;
   if (!skip) return;
-  button.dataset.mode = skip.exact ? 'opening' : 'forward';
-  $('.skip-opening-label', button).textContent = skip.exact ? 'Пропустить опенинг' : '+90 секунд';
-  button.title = skip.exact ? 'Перейти к концу опенинга' : 'Перемотать вперёд на 90 секунд';
+  button.dataset.mode = skip.type;
+  $('.skip-opening-label', button).textContent = skip.type === 'opening' ? 'Пропустить опенинг' : 'Пропустить эндинг';
+  button.title = skip.type === 'opening' ? 'Перейти к концу опенинга' : 'Перейти к концу эндинга';
 }
 
 function skipOpening() {
   const skip = openingSkip();
   if (!skip) return;
   state.player.video.currentTime = skip.target;
-  playerFeedback(skip.exact ? 'Опенинг пропущен' : '+90 с');
+  playerFeedback(skip.type === 'opening' ? 'Опенинг пропущен' : 'Эндинг пропущен');
   syncOpeningSkip();
+}
+
+function clearMediaAnalysis(player) {
+  clearTimeout(player.analysisTimer);
+  player.analysisRequest?.abort();
+  player.analysisMarkers = new Set();
+  if (player.adMute) { player.video.muted = player.adMute.previous; player.adMute = null; }
+  player.analysisTrack?.remove();
+  player.analysisTrack = null;
+  if (player.analysisTrackURL) { URL.revokeObjectURL(player.analysisTrackURL); player.analysisTrackURL = null; }
+}
+
+async function loadMediaAnalysis(player) {
+  const selection = player.selection;
+  player.analysisRequest?.abort();
+  const controller = player.analysisRequest = new AbortController();
+  const current = () => state.player === player && player.selection === selection && !controller.signal.aborted;
+  try {
+    const route = `/data/analysis/${encodeURIComponent(player.release.alias)}/${player.provider}/${player.episode.number}`;
+    const result = player.episode.analysis?.status === 'ready' ? player.episode.analysis : await requestVoice(player, route, { timeout: 12000, attempts: 1, signal: controller.signal });
+    if (!current()) return;
+    player.episode.analysis = result;
+    if (result.status === 'ready') {
+      for (const type of ['opening', 'ending']) if (result[type]?.endAt > result[type]?.startAt + 2 && !(player.episode[type]?.endAt > player.episode[type]?.startAt + 2)) {
+        player.episode[type] = result[type];
+        player.analysisMarkers.add(type);
+      }
+      syncAdFiltering(player);
+      syncOpeningSkip();
+      if (result.subtitles && !player.analysisTrack) {
+        const response = await backendFetch(result.subtitles, { signal: controller.signal });
+        if (!response.ok) return;
+        const contents = await response.text();
+        if (!current()) return;
+        const track = document.createElement('track');
+        track.kind = 'subtitles'; track.label = 'Русский · распознано сервером'; track.srclang = 'ru';
+        track.src = player.analysisTrackURL = URL.createObjectURL(new Blob([contents], { type: 'text/vtt' }));
+        player.analysisTrack = track;
+        player.video.append(track);
+        refreshSubtitleMenu(player);
+      }
+    } else if (['queued', 'processing'].includes(result.status)) player.analysisTimer = setTimeout(() => { if (current()) loadMediaAnalysis(player); }, 60000);
+  } catch { /* Analysis availability never blocks playback. */ }
+}
+
+function togglePlayerMute(player) {
+  if (player.adMute) { player.adMute.previous = !player.adMute.previous; return; }
+  if (player.video.muted || player.video.volume === 0) { if (player.video.volume === 0) player.video.volume = 0.8; player.video.muted = false; }
+  else player.video.muted = true;
+}
+
+function syncAdFiltering(player) {
+  const video = player.video;
+  const data = player.episode?.analysis;
+  const duration = video.duration;
+  const aligned = data?.status === 'ready' && Number.isFinite(duration) && Math.abs(duration - data.duration) <= 1;
+  const ad = aligned && data.ads?.find(ad => video.currentTime >= ad.startAt && video.currentTime < ad.endAt && ad.endAt <= duration);
+  if (ad?.action === 'skip' && !player.loading) {
+    video.currentTime = ad.endAt;
+    playerFeedback('Рекламная вставка пропущена');
+  }
+  if (ad?.action === 'mute') {
+    if (!player.adMute) player.adMute = { previous: video.muted };
+    if (!video.muted) video.muted = true;
+  } else if (player.adMute) {
+    const previous = player.adMute.previous;
+    video.muted = previous;
+    player.adMute = null;
+  }
 }
 
 async function togglePlayerFullscreen() {
@@ -444,6 +514,10 @@ function bindCustomControls(player) {
   });
   for (const event of ['play', 'pause', 'ended']) on(video, event, syncPlayback);
   for (const event of ['timeupdate', 'durationchange', 'loadedmetadata', 'progress', 'emptied']) on(video, event, syncTime);
+  for (const event of ['timeupdate', 'seeking', 'seeked', 'canplay', 'playing', 'loadedmetadata']) on(video, event, () => { syncAdFiltering(player); syncOpeningSkip(); });
+  let videoFrame;
+  const filterFrame = () => { syncAdFiltering(player); videoFrame = video.requestVideoFrameCallback(filterFrame); };
+  if (video.requestVideoFrameCallback) videoFrame = video.requestVideoFrameCallback(filterFrame);
   on(video, 'volumechange', syncVolume);
   on(video.textTracks, 'addtrack', () => refreshSubtitleMenu(player));
   on(video.textTracks, 'removetrack', () => refreshSubtitleMenu(player));
@@ -481,7 +555,7 @@ function bindCustomControls(player) {
     reveal();
   });
   on(seek, 'pointercancel', () => { player.scrubbing = false; $('#seek-preview').hidden = true; syncTime(); });
-  on(volume, 'input', () => { video.volume = Number(volume.value); video.muted = video.volume === 0; });
+  on(volume, 'input', () => { video.volume = Number(volume.value); if (player.adMute) player.adMute.previous = video.volume === 0; else video.muted = video.volume === 0; });
   on($('#speed-select'), 'change', event => {
     video.playbackRate = Number(event.target.value);
     state.settings.speed = video.playbackRate;
@@ -505,8 +579,7 @@ function bindCustomControls(player) {
       case 'player-forward': seekPlayer(10); break;
       case 'player-next': moveEpisode(1); break;
       case 'player-mute':
-        if (video.muted || video.volume === 0) { if (video.volume === 0) video.volume = 0.8; video.muted = false; }
-        else video.muted = true;
+        togglePlayerMute(player);
         break;
       case 'player-fullscreen': togglePlayerFullscreen(); break;
       case 'player-settings': {
@@ -541,6 +614,8 @@ function bindCustomControls(player) {
   syncPlayback();
   syncVolume();
   player.cleanupUI = () => {
+    clearMediaAnalysis(player);
+    if (videoFrame !== undefined) video.cancelVideoFrameCallback?.(videoFrame);
     ++fullscreenSession;
     unlockOrientation();
     if (full()) {
@@ -555,5 +630,5 @@ function bindCustomControls(player) {
   refreshSubtitleMenu(player);
 }
 
-Object.assign(window, { watchMarkup, VOICE_LABELS, voiceEpisodes, paintVoices, loadPlayerVoices, switchVoice, refreshSubtitleMenu, togglePlayback, seekPlayer, syncOpeningSkip, skipOpening, togglePlayerFullscreen, bindCustomControls });
+Object.assign(window, { watchMarkup, VOICE_LABELS, voiceEpisodes, paintVoices, loadPlayerVoices, switchVoice, refreshSubtitleMenu, togglePlayback, seekPlayer, syncOpeningSkip, skipOpening, clearMediaAnalysis, loadMediaAnalysis, togglePlayerMute, togglePlayerFullscreen, bindCustomControls });
 })();
