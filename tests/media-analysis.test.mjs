@@ -13,6 +13,19 @@ test('analysis identities isolate studios, episodes and changed source paths whi
   for (const other of [{ ...episode, provider: 'anidub' }, { ...episode, number: 2 }, { ...episode, sources: { 480: 'https://play.dreamerscast.com/hls/different/480.m3u8' } }]) assert.notEqual(analysisKey(episode), analysisKey(other));
 });
 
+test('AniDUB CDN rotation and release slug updates retain analysis only for the same content and rendition', () => {
+  const first = { ...episode, provider: 'anidub', sourceUrl: 'https://www.anidub.com/11781-frieren-04-iz-28.html', sources: { 480: 'https://cdn2.anivids.link/vod1/s1/ea4bd80a709d872ebae6ba6bcbd2c5ea/sd.mp4/chunk.m3u8?md5=first' } };
+  const rotated = { ...first, sourceUrl: 'https://anidub.com/11781-frieren-28-iz-28.html', sources: { 480: first.sources[480].replace('cdn2.', 'cdn3.').replace('/vod1/', '/vod3/').replace('md5=first', 'md5=next') } };
+  assert.equal(analysisKey(first), analysisKey(rotated));
+  for (const other of [
+    { ...rotated, number: 2 },
+    { ...rotated, sourceUrl: rotated.sourceUrl.replace('11781-', '12294-') },
+    { ...rotated, sources: { 480: rotated.sources[480].replace('/s1/', '/s2/') } },
+    { ...rotated, sources: { 480: rotated.sources[480].replace('ea4bd80a', 'ba4bd80a') } },
+    { ...rotated, sources: { 480: rotated.sources[480].replace('/sd.mp4/', '/fhd.mp4/') } },
+  ]) assert.notEqual(analysisKey(first), analysisKey(other));
+});
+
 test('only corroborated ad insertions can skip and generated subtitles escape markup', () => {
   assert.equal(validateAnalysis(result).ads[0].action, 'mute');
   assert.throws(() => validateAnalysis({ ...result, ads: [{ ...result.ads[0], action: 'skip' }] }), /Неподтверждённые/);
