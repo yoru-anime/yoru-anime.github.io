@@ -327,7 +327,41 @@ function clearMediaAnalysis(player) {
   if (player.adMute) { player.video.muted = player.adMute.previous; player.adMute = null; }
   player.analysisTrack?.remove();
   player.analysisTrack = null;
+  player.analysisTrackRequest = null;
   if (player.analysisTrackURL) { URL.revokeObjectURL(player.analysisTrackURL); player.analysisTrackURL = null; }
+}
+
+async function syncAnalysisSubtitles(player) {
+  const result = player.episode?.analysis;
+  const duration = player.video.duration;
+  const aligned = result?.status === 'ready' && Number.isFinite(duration) && Math.abs(duration - result.duration) <= 1;
+  if (!aligned) {
+    if (player.analysisTrack) {
+      player.analysisTrack.remove();
+      player.analysisTrack = null;
+      if (player.analysisTrackURL) URL.revokeObjectURL(player.analysisTrackURL);
+      player.analysisTrackURL = null;
+      refreshSubtitleMenu(player);
+    }
+    return;
+  }
+  if (!result.subtitles || player.analysisTrack || player.analysisTrackRequest) return;
+  const request = player.analysisTrackRequest = {};
+  const selection = player.selection;
+  const current = () => state.player === player && player.selection === selection && player.episode?.analysis === result && Number.isFinite(player.video.duration) && Math.abs(player.video.duration - result.duration) <= 1;
+  try {
+    const response = await backendFetch(result.subtitles, { signal: player.analysisRequest?.signal });
+    if (!response.ok) return;
+    const contents = await response.text();
+    if (!current()) return;
+    const track = document.createElement('track');
+    track.kind = 'subtitles'; track.label = 'Русский · распознано сервером'; track.srclang = 'ru';
+    track.src = player.analysisTrackURL = URL.createObjectURL(new Blob([contents], { type: 'text/vtt' }));
+    player.analysisTrack = track;
+    player.video.append(track);
+    refreshSubtitleMenu(player);
+  } catch { /* Subtitles are optional and may be retried with analysis. */ }
+  finally { if (player.analysisTrackRequest === request) player.analysisTrackRequest = null; }
 }
 
 async function loadMediaAnalysis(player) {
@@ -347,20 +381,12 @@ async function loadMediaAnalysis(player) {
       }
       syncAdFiltering(player);
       syncOpeningSkip();
-      if (result.subtitles && !player.analysisTrack) {
-        const response = await backendFetch(result.subtitles, { signal: controller.signal });
-        if (!response.ok) return;
-        const contents = await response.text();
-        if (!current()) return;
-        const track = document.createElement('track');
-        track.kind = 'subtitles'; track.label = 'Русский · распознано сервером'; track.srclang = 'ru';
-        track.src = player.analysisTrackURL = URL.createObjectURL(new Blob([contents], { type: 'text/vtt' }));
-        player.analysisTrack = track;
-        player.video.append(track);
-        refreshSubtitleMenu(player);
-      }
+      await syncAnalysisSubtitles(player);
     } else if (['queued', 'processing'].includes(result.status)) player.analysisTimer = setTimeout(() => { if (current()) loadMediaAnalysis(player); }, 60000);
-  } catch { /* Analysis availability never blocks playback. */ }
+  } catch {
+    // Keep an outage from permanently stopping analysis updates for this series.
+    if (current()) player.analysisTimer = setTimeout(() => { if (current()) loadMediaAnalysis(player); }, 60000);
+  }
 }
 
 function togglePlayerMute(player) {
@@ -516,6 +542,7 @@ function bindCustomControls(player) {
   for (const event of ['play', 'pause', 'ended']) on(video, event, syncPlayback);
   for (const event of ['timeupdate', 'durationchange', 'loadedmetadata', 'progress', 'emptied']) on(video, event, syncTime);
   for (const event of ['timeupdate', 'seeking', 'seeked', 'canplay', 'playing', 'loadedmetadata']) on(video, event, () => { syncAdFiltering(player); syncOpeningSkip(); });
+  for (const event of ['loadedmetadata', 'durationchange']) on(video, event, () => { syncAnalysisSubtitles(player); });
   let videoFrame;
   const filterFrame = () => { syncAdFiltering(player); videoFrame = video.requestVideoFrameCallback(filterFrame); };
   if (video.requestVideoFrameCallback) videoFrame = video.requestVideoFrameCallback(filterFrame);

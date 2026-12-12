@@ -50,6 +50,7 @@ async function clock(time, duration = 1440) {
     Object.defineProperty(video, 'duration', { configurable: true, get: () => duration });
     Object.defineProperty(video, 'currentTime', { configurable: true, get: () => time, set: value => { time = value; } });
     p.loading = false;
+    video.dispatchEvent(new Event('durationchange'));
     video.dispatchEvent(new Event('timeupdate'));
     hidePlayerStatus();
     return { muted: video.muted, time: video.currentTime };
@@ -68,6 +69,7 @@ try {
   await page.locator('[name=birthDate]').fill('1990-01-01');
   await page.locator('#age-form button').click();
   await ready();
+  await clock(0);
   await page.waitForFunction(() => state.player.episode.analysis?.status === 'ready' && state.player.analysisTrack);
   assert.equal(requests.filter(request => request.path.startsWith('/data/analysis/')).every(request => request.age === 'fixture-adult-token'), true);
   assert.equal(await page.evaluate(() => new URL(state.player.hls.url).searchParams.get('age')), 'fixture-adult-token');
@@ -83,7 +85,10 @@ try {
   assert.equal(await page.evaluate(() => state.player.video.currentTime), 1381.25);
   assert.equal(await clock(12, 1400).then(result => result.muted), false);
   assert.equal(await skip.isVisible(), false);
-  check('Analyzed opening and ending use their exact ends; results with a different duration are ignored');
+  assert.equal(await page.locator('track').count(), 0);
+  await clock(0);
+  await page.waitForFunction(() => state.player.analysisTrack);
+  check('Analyzed opening and ending use their exact ends; markers, ads and subtitles with a different duration are ignored');
   await page.evaluate(() => { state.player.video.muted = false; });
   assert.equal((await clock(12)).muted, true);
   assert.equal((await clock(16)).muted, false);
