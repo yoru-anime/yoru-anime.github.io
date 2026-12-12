@@ -19,6 +19,15 @@ from pathlib import Path
 BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)[\s‐‑–-]*(?:[xх]|икс|экс)[\s‐‑–-]*(?:bet|bed|bat|вет|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
 COMMERCIAL = re.compile(r"промокод|бонус|букмекер|ставк|регистр|выигрыш|фрибет|депозит|коэффициент|переходи|ссылк|promo|bonus|betting|register", re.I)
 PROMOTIONAL_COPY = re.compile(r"один клик|одно движение.+одно нажатие|одно прикосновение.+одна любовь|сложная работа.+люблю простые вещи", re.I)
+CAMPAIGN_FRAGMENT = re.compile(r"(?:(?:одно (?:движение|нажатие|прикосновение)|одна любовь|один клик)[\s,.!?…]*)+", re.I)
+
+
+def campaign_copy(text):
+    return bool(PROMOTIONAL_COPY.search(text) or CAMPAIGN_FRAGMENT.fullmatch(text.strip()))
+
+
+def commercial_speech(text):
+    return bool(COMMERCIAL.search(text) or BRAND.search(text) or campaign_copy(text))
 
 
 def run(arguments, timeout=1200):
@@ -224,24 +233,29 @@ def repeated_section(first, second, ending=False):
     return {'startAt': float(start_at), 'endAt': float(end_at)}
 
 
-def transcribe(audio, model):
+def transcribe(audio, model, regions=None):
     from faster_whisper.audio import decode_audio
     from faster_whisper.vad import get_speech_timestamps
     samples = decode_audio(str(audio))
-    chunks = get_speech_timestamps(samples)
+    chunks = get_speech_timestamps(samples) if regions is None else []
     transcript, words = [], []
     # Keep each original 30-second window intact. Concatenating VAD chunks can
     # align one sentence across a long musical gap and discard real dialogue.
-    for origin in range(0, len(samples), 30 * 16000):
-        finish = min(len(samples), origin + 30 * 16000)
-        if not any(chunk['start'] < finish and chunk['end'] > origin for chunk in chunks):
+    windows = [(origin, min(len(samples), origin + 30 * 16000)) for origin in range(0, len(samples), 30 * 16000)] if regions is None else [
+        (int(origin * 16000), min(len(samples), int((origin + 15) * 16000), int(end * 16000)))
+        for start, end in regions for origin in range(int(start), int(end), 12)]
+    for origin, finish in windows:
+        if finish <= origin or regions is None and not any(chunk['start'] < finish and chunk['end'] > origin for chunk in chunks):
             continue
         segments, _ = model.transcribe(samples[origin:finish], language='ru', beam_size=5,
             word_timestamps=True, vad_filter=False, condition_on_previous_text=False,
             hallucination_silence_threshold=2, temperature=0)
         offset = origin / 16000
         for segment in segments:
-            if segment.no_speech_prob > .6 or segment.avg_logprob < -1:
+            # Whisper already combines no-speech probability with log probability.
+            # A confident sentence over music must not be discarded solely because
+            # the window-level no-speech probability is high.
+            if segment.avg_logprob < -1:
                 continue
             text = segment.text.strip()
             if text and segment.end > segment.start:
@@ -286,7 +300,7 @@ def spoken_ads(transcript, words, duration):
         if not BRAND.search(cue['text']):
             continue
         start, end = cue['startAt'], cue['endAt']
-        if not (COMMERCIAL.search(cue['text']) or PROMOTIONAL_COPY.search(cue['text'])):
+        if not (COMMERCIAL.search(cue['text']) or campaign_copy(cue['text'])):
             # A name on its own is muted only over the spoken phrase.
             found = []
             nearby = [w for w in words if w['startAt'] >= start and w['endAt'] <= end + .1]
@@ -303,8 +317,8 @@ def spoken_ads(transcript, words, duration):
             while 0 <= cursor < len(transcript):
                 other = transcript[cursor]
                 gap = start - other['endAt'] if direction < 0 else other['startAt'] - end
-                maximum_gap = 2.5 if PROMOTIONAL_COPY.search(other['text']) else 1.5
-                if gap > maximum_gap or not (COMMERCIAL.search(other['text']) or BRAND.search(other['text']) or PROMOTIONAL_COPY.search(other['text'])):
+                maximum_gap = 6 if campaign_copy(other['text']) else 1.5
+                if gap > maximum_gap or not commercial_speech(other['text']):
                     break
                 start, end = min(start, other['startAt']), max(end, other['endAt'])
                 if end - start > 100:
@@ -320,6 +334,43 @@ def spoken_ads(transcript, words, duration):
         else:
             ads.append({'startAt': start, 'endAt': end, 'action': 'mute', 'brand': '1xbet', 'confidence': .96, 'evidence': 'speech'})
     return ads
+
+
+def merge_ads(ads):
+    merged = []
+    for ad in sorted(ads, key=lambda value: value['startAt']):
+        if merged and ad['startAt'] <= merged[-1]['endAt'] and ad['endAt'] - merged[-1]['startAt'] <= 175:
+            merged[-1]['endAt'] = max(merged[-1]['endAt'], ad['endAt'])
+        else:
+            merged.append(dict(ad))
+    return merged
+
+
+def advertising_text(text):
+    words = [row['text'] for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip() and float(row.get('conf', '-1')) >= 60]
+    joined = ' '.join(words)
+    return bool(BRAND.search(joined) and COMMERCIAL.search(joined))
+
+
+def visual_ad_regions(video, duration, directory):
+    """OCR can request more speech recognition, but cannot mute or skip on its own."""
+    frames = directory / 'advertising-frames'
+    frames.mkdir()
+    step = 10
+    run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', str(video),
+        '-vf', f'fps=1/{step},scale=1152:-2', str(frames / '%05d.png')])
+    regions = []
+    for index, image in enumerate(sorted(frames.glob('*.png'))):
+        text = run(['tesseract', str(image), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+        if not advertising_text(text):
+            continue
+        # The fps filter samples around the center of each ten-second interval.
+        start, end = max(0, index * step - step), min(duration, (index + 2) * step)
+        if regions and start <= regions[-1][1]:
+            regions[-1] = (regions[-1][0], end)
+        else:
+            regions.append((start, end))
+    return regions
 
 
 def promotional_graphic(image, text):
@@ -367,8 +418,7 @@ def distinguish_insertions(video, ads, duration, directory, transcript=()):
         # explicit commercial copy, starting in the first four seconds. A story
         # sentence before an advert or a logo watermark cannot satisfy this.
         prefix = [cue for cue in transcript if cue['startAt'] < end]
-        preroll = start <= 4 and 8 <= end <= 75 and len(prefix) >= 2 and all(
-            COMMERCIAL.search(cue['text']) or PROMOTIONAL_COPY.search(cue['text']) for cue in prefix)
+        preroll = start <= 4 and 8 <= end <= 75 and len(prefix) >= 2 and all(commercial_speech(cue['text']) for cue in prefix)
         group = next((group for group in reversed(groups) if len(group) >= 2 and group[-1] - group[0] >= .5 and group[-1] >= end - 1 and (preroll or len(group) >= 3 and group[0] <= start + 1)), None)
         if not group:
             continue
@@ -384,7 +434,7 @@ def distinguish_insertions(video, ads, duration, directory, transcript=()):
         after = [cut for cut in cuts if group[-1] - .2 <= cut <= group[-1] + 1.2 and cut >= end]
         if preroll and after:
             boundary = min(after)
-            if not any(cue['startAt'] < boundary and not (COMMERCIAL.search(cue['text']) or PROMOTIONAL_COPY.search(cue['text'])) for cue in transcript):
+            if not any(cue['startAt'] < boundary and not commercial_speech(cue['text']) for cue in transcript):
                 # Require the card to disappear at the verified cut, rather than
                 # choosing a cut somewhere inside the promotional animation.
                 if not ocr_frame(video, min(duration - .1, boundary + .1), directory):
@@ -414,9 +464,16 @@ def process(job, backend, directory, model):
             ending = repeated_section(first, second, ending=True)
         except (RuntimeError, subprocess.TimeoutExpired):
             print('Neighbor comparison unavailable; retaining only confirmed source markers.')
+    print('Scanning advertising text independently of recognized speech.', flush=True)
+    ads = spoken_ads(transcript, words, duration)
+    regions = visual_ad_regions(video, duration, directory)
+    if regions:
+        print(f'Rechecking speech in {len(regions)} regions containing advertising text.', flush=True)
+        extra_transcript, extra_words = transcribe(audio, model, regions=regions)
+        ads.extend(spoken_ads(extra_transcript, extra_words, duration))
     print('Checking advertising speech and full-screen insertions.', flush=True)
-    ads = distinguish_insertions(video, spoken_ads(transcript, words, duration), duration, directory, transcript)
-    return {'version': 4, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
+    ads = distinguish_insertions(video, merge_ads(ads), duration, directory, transcript)
+    return {'version': 5, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
 
 
 def main():

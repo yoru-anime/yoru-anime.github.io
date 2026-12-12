@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions, subtitle_cues, transcribe
+from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions, subtitle_cues, transcribe, advertising_text, merge_ads, visual_ad_regions
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
@@ -83,6 +83,53 @@ class AnalysisTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch('analyze.ocr_frame', side_effect=ocr), patch('analyze.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stderr=b'')):
             conservative, = distinguish_insertions(Path('video.mp4'), [dict(ad)], 1600, Path(directory), cues)
             self.assertEqual(conservative['action'], 'mute')
+
+    def test_split_campaign_with_deliberate_pauses_keeps_its_verified_preroll(self):
+        cues = [
+            {'startAt': 3.14, 'endAt': 6.5, 'text': 'У меня такая сложная работа, но я так люблю простые вещи.'},
+            {'startAt': 7.8, 'endAt': 12.3, 'text': 'Одно движение. Одно нажатие.'},
+            {'startAt': 16.6, 'endAt': 18.66, 'text': 'Одно прикосновение.'},
+            {'startAt': 22.84, 'endAt': 24.86, 'text': 'Одна любовь.'},
+            {'startAt': 25.85, 'endAt': 29.28, 'text': 'Один клик, один X-Bat.'},
+            {'startAt': 121.16, 'endAt': 124.5, 'text': 'Дальнобойная магия — сложное умение.'},
+        ]
+        ad, = spoken_ads(cues, [], 1600)
+        self.assertAlmostEqual(ad['startAt'], 2.99)
+        self.assertAlmostEqual(ad['endAt'], 29.53)
+        cuts = subprocess.CompletedProcess([], 0, stderr=b'pts_time:4.655125')
+        with tempfile.TemporaryDirectory() as directory, patch('analyze.ocr_frame', side_effect=lambda _, second, __: 28.4 <= second <= 30.05), patch('analyze.subprocess.run', return_value=cuts):
+            completed, = distinguish_insertions(Path('video.mp4'), [dict(ad)], 1600, Path(directory), cues)
+            self.assertEqual(completed['action'], 'skip')
+            self.assertEqual(completed['startAt'], 0)
+            self.assertAlmostEqual(completed['endAt'], 30.155125)
+        dialogue = dict(cues[2], text='Одно прикосновение к этому камню опасно.')
+        limited, = spoken_ads([*cues[:2], dialogue, *cues[3:]], [], 1600)
+        self.assertGreater(limited['startAt'], dialogue['endAt'])
+
+    def test_visual_advertising_only_requests_speech_recognition(self):
+        header = 'text\tconf\tleft\ttop\twidth\theight\n'
+        brand = '1XBET\t90\t920\t30\t180\t40\n'
+        bonus = 'БОНУС\t90\t100\t600\t90\t40\n'
+        self.assertTrue(advertising_text(header + brand + bonus))
+        self.assertFalse(advertising_text(header + brand))
+        self.assertFalse(advertising_text(header + bonus))
+        self.assertEqual(spoken_ads([{'startAt': 10, 'endAt': 15, 'text': 'Нам пора идти к воротам.'}], [], 100), [])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def execute(args, **options):
+                if args[0] == 'ffmpeg':
+                    for index in range(1, 5):
+                        (root / 'advertising-frames' / f'{index:05d}.png').touch()
+                    return b''
+                return (header + brand + (bonus if Path(args[1]).stem in ('00002', '00003') else '')).encode()
+            with patch('analyze.run', side_effect=execute):
+                self.assertEqual(visual_ad_regions(Path('video.mp4'), 40, root), [(0, 40)])
+        ads = spoken_ads([{'startAt': 12, 'endAt': 18, 'text': 'Бонус по промокоду в один икс бет.'}], [], 100)
+        combined = merge_ads([dict(ads[0], startAt=15, endAt=20), *ads])
+        self.assertEqual(len(combined), 1)
+        self.assertEqual(combined[0]['action'], 'mute')
+        self.assertAlmostEqual(combined[0]['startAt'], 11.85)
+        self.assertEqual(combined[0]['endAt'], 20)
 
     def test_cyrillic_promotional_card_needs_a_large_logo_and_copy(self):
         from PIL import Image
@@ -170,6 +217,21 @@ class AnalysisTest(unittest.TestCase):
             transcript, words = transcribe(Path('audio.wav'), model)
         self.assertEqual([cue['startAt'] for cue in transcript], [1, 121])
         self.assertEqual([word['endAt'] for word in words], [2.5, 122.5])
+
+    def test_confident_speech_over_music_and_visual_retry_keep_original_time(self):
+        samples = np.zeros(90 * 16000, dtype=np.float32)
+        word = SimpleNamespace(start=1, end=2.5, word=' Бонус.', probability=.95)
+        segment = SimpleNamespace(start=1, end=2.5, text='Бонус.', no_speech_prob=.95, avg_logprob=-.1, words=[word])
+        model = SimpleNamespace(transcribe=lambda audio, **options: (iter([segment]), None))
+        modules = {
+            'faster_whisper.audio': SimpleNamespace(decode_audio=lambda _: samples),
+            'faster_whisper.vad': SimpleNamespace(get_speech_timestamps=lambda _: [{'start': 3 * 16000, 'end': 5 * 16000}]),
+        }
+        with patch.dict(sys.modules, modules):
+            transcript, _ = transcribe(Path('audio.wav'), model)
+            self.assertEqual(len(transcript), 1)
+            recovered, _ = transcribe(Path('audio.wav'), model, regions=[(45, 65)])
+            self.assertEqual([cue['startAt'] for cue in recovered], [46, 58])
 
     def test_missing_media_cannot_produce_shifted_analysis(self):
         verify_duration(1600.741, 1600.682, 1600.7)
