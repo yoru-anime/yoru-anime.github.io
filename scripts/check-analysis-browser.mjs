@@ -113,6 +113,21 @@ try {
   assert.equal(await page.locator('#age-form').count(), 0);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('yoru.adult.v1').includes('1990')), false);
   check('Confirmation survives reload in the same tab without storing the date of birth');
+  await page.evaluate(() => {
+    adultConfirmation.expiresAt = Date.now() - 1;
+    const player = state.player;
+    player.ageProtected = true;
+    renewPlayerAge(player);
+  });
+  await page.locator('#age-form').waitFor();
+  assert.equal(await page.locator('video').count(), 0);
+  assert.equal(new URL(page.url()).hash.includes('voice=dreamcast'), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('yoru.adult.v1')), null);
+  await page.locator('[name=birthDate]').fill('1990-01-01');
+  await page.locator('[name=confirmed]').check();
+  await page.locator('#age-form button').click();
+  await page.waitForFunction(() => state.player?.provider === 'dreamcast' && state.player.hls);
+  check('Expired confirmation stops protected media and preserves the selected studio after reconfirmation');
   assert.deepEqual(report.errors, []);
   report.success = true;
 } catch (error) { report.success = false; report.error = error.stack; console.error(error); process.exitCode = 1; }

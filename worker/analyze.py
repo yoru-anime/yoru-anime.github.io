@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
@@ -29,8 +30,20 @@ def api(backend, secret, action, body):
     request = urllib.request.Request(backend + '/internal/analysis/' + action,
         data=json.dumps(body).encode(), method='POST',
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + secret})
-    with urllib.request.urlopen(request, timeout=58) as response:
-        return json.load(response)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=58) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if action == 'claim' or error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            # A lost claim response may already have leased a job. Leave it for
+            # lease recovery instead of accidentally claiming another episode.
+            if action == 'claim' or attempt == 2:
+                raise
+        print(f'Retrying temporary {action} failure ({attempt + 1}/2).', flush=True)
+        time.sleep(attempt + 1)
 
 
 def media_url(backend, sources):
@@ -227,21 +240,25 @@ def distinguish_insertions(video, ads, duration, directory):
 
 
 def process(job, backend, directory, model):
+    print('Downloading validated episode media.', flush=True)
     video, audio = extract(backend, job['sources'], directory, 'episode')
     first = fingerprints(video, audio)
     duration = first[0]
+    print(f'Transcribing {duration:.1f} seconds of audio.', flush=True)
     transcript, words = transcribe(audio, model)
     transcript = [dict(cue, endAt=min(cue['endAt'], duration)) for cue in transcript if cue['startAt'] < duration]
     opening, ending = None, None
     has_marker = lambda value: value and value.get('endAt', 0) > value.get('startAt', 0) + 2
     if job.get('neighbor') and (not has_marker(job.get('opening')) or not has_marker(job.get('ending'))):
         try:
+            print('Comparing the neighboring episode from the same studio.', flush=True)
             other_video, other_audio = extract(backend, job['neighbor']['sources'], directory, 'neighbor')
             second = fingerprints(other_video, other_audio)
             opening = repeated_section(first, second)
             ending = repeated_section(first, second, ending=True)
         except (RuntimeError, subprocess.TimeoutExpired):
             print('Neighbor comparison unavailable; retaining only confirmed source markers.')
+    print('Checking advertising speech and full-screen insertions.', flush=True)
     ads = distinguish_insertions(video, spoken_ads(transcript, words, duration), duration, directory)
     return {'version': 1, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': transcript}
 
@@ -255,9 +272,13 @@ def main():
     secret = os.environ['YORU_ANALYSIS_SECRET']
     if urllib.parse.urlsplit(backend).scheme != 'https':
         raise ValueError('HTTPS backend required')
+    seed_key = ''
     if args.seed:
         alias, provider, number = args.seed.split(':')
-        api(backend, secret, 'enqueue', {'alias': alias, 'provider': provider, 'episode': float(number)})
+        seeded = api(backend, secret, 'enqueue', {'alias': alias, 'provider': provider, 'episode': float(number)})
+        seed_key = seeded.get('key', '')
+        if seeded.get('status') == 'ready':
+            print('The requested episode already has a saved analysis.', flush=True)
     else:
         # Preload a recent release even when nobody has requested playback yet.
         provider = ['anilibria', 'dreamcast', 'anidub'][datetime.now(timezone.utc).hour % 3]
@@ -268,10 +289,15 @@ def main():
     model = None
     failures = 0
     for _ in range(min(3, max(1, args.jobs))):
-        response = api(backend, secret, 'claim', {})
+        response = api(backend, secret, 'claim', {'key': seed_key} if seed_key else {})
+        seed_key = ''
         job = response.get('job')
         if not job:
-            print('No available analysis job.')
+            if response.get('retryable'):
+                failures += 1
+                print('Episode source unavailable during claim; queued for a later retry.', flush=True)
+                continue
+            print('No available analysis job.', flush=True)
             break
         print(f"Analyzing {job['alias']} / {job['provider']} / episode {job['number']}", flush=True)
         try:
@@ -284,7 +310,9 @@ def main():
                 print(json.dumps({'complete': True, 'key': job['key'], 'duration': result['duration'], 'opening': result['opening'], 'ending': result['ending'], 'ads': len(result['ads']), 'subtitleCues': len(result['transcript'])}), flush=True)
         except Exception as error:
             failures += 1
-            print(f'Analysis failed: {type(error).__name__}; job returned for a bounded retry.', flush=True)
+            code = f' (HTTP {error.code})' if isinstance(error, urllib.error.HTTPError) else ''
+            detail = f' ({error})' if isinstance(error, RuntimeError) else code
+            print(f'Analysis failed: {type(error).__name__}{detail}; job returned for a bounded retry.', flush=True)
             api(backend, secret, 'fail', {'key': job['key'], 'lease': job['lease']})
     if failures:
         raise SystemExit(1)

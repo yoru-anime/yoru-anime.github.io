@@ -41,7 +41,7 @@ test('persistent queue deduplicates requests, rejects unauthorized/stale writes 
   assert.equal(queued.status, 'queued');
   assert.equal((await analysis.request(release, episode)).key, queued.key);
   await assert.rejects(() => call('claim', {}, 'wrong'), error => error.status === 403);
-  const { job } = await call('claim', {});
+  const { job } = await call('claim', { key: queued.key });
   assert.equal(job.key, queued.key);
   assert.equal((await call('claim', {})).job, null);
   await assert.rejects(() => call('complete', { key: job.key, lease: 'b'.repeat(48), result }), error => error.status === 409);

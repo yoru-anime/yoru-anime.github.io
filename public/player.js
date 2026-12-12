@@ -322,6 +322,7 @@ function skipOpening() {
 function clearMediaAnalysis(player) {
   clearTimeout(player.analysisTimer);
   player.analysisRequest?.abort();
+  for (const type of player.analysisMarkers || []) if (player.episode) delete player.episode[type];
   player.analysisMarkers = new Set();
   if (player.adMute) { player.video.muted = player.adMute.previous; player.adMute = null; }
   player.analysisTrack?.remove();
