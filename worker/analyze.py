@@ -122,7 +122,7 @@ def download_playlist(backend, sources, directory):
 
 def verify_duration(expected, video_duration, audio_duration):
     if any(not abs(value - expected) <= 1 for value in (video_duration, audio_duration)):
-        raise RuntimeError('Decoded media duration differs from the complete episode playlist')
+        raise RuntimeError(f'Decoded media duration differs from the complete episode playlist ({expected:.3f}/{video_duration:.3f}/{audio_duration:.3f} seconds)')
 
 
 def extract(backend, sources, directory, name):
@@ -133,7 +133,10 @@ def extract(backend, sources, directory, name):
     # Decode once at a low resolution; temporary media is removed with the job.
     video = directory / (name + '.mp4')
     run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-        '-xerror', '-allowed_extensions', 'ALL', '-protocol_whitelist', 'file,crypto,data',
+        # Some source TS packets are marked corrupt even in browser playback.
+        # All segments are already downloaded; duration checks below reject any
+        # shortened decode without aborting on a recoverable demuxer warning.
+        '-allowed_extensions', 'ALL', '-protocol_whitelist', 'file,crypto,data',
         '-i', str(playlist), '-t', '14400', '-map', '0:v:0', '-map', '0:a:0',
         '-vf', 'scale=384:-2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28',
         '-fps_mode', 'passthrough', '-af', 'aresample=async=1:first_pts=0', '-c:a', 'aac', '-b:a', '48k', str(video)], timeout=1800)
