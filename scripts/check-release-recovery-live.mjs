@@ -44,6 +44,16 @@ const playback = () => page.evaluate(() => {
   const player = state.player, video = player.video;
   return { alias: player.release.alias, provider: player.provider, episode: player.episode.number, width: video.videoWidth, height: video.videoHeight, audio: video.webkitAudioDecodedByteCount, frames: video.getVideoPlaybackQuality().totalVideoFrames, time: video.currentTime };
 });
+async function confirmAgeIfRequired() {
+  await page.waitForFunction(() => document.querySelector('#age-form') || state.player?.hls, null, { timeout: 45_000 });
+  if (!await page.locator('#age-form').count()) return;
+  assert.equal(await page.locator('video').count(), 0);
+  await page.locator('[name=birthDate]').fill('1990-01-01');
+  await page.locator('[name=confirmed]').check();
+  await page.locator('#age-form button').click();
+  await page.waitForFunction(() => !document.querySelector('#age-form') && state.player?.hls, null, { timeout: 45_000 });
+  check('Recovered restricted playback asks for adulthood confirmation before initializing media');
+}
 async function openStudioDetail(provider) {
   await page.waitForFunction(() => document.querySelector('#detail-dialog .release-recovery, #detail-voice-select'), null, { timeout: 50_000 });
   if (await page.locator('#detail-dialog .release-recovery').count()) {
@@ -94,6 +104,7 @@ try {
     await page.locator('#voice-select option[value=anidub]:enabled').waitFor({ state: 'attached', timeout: 40_000 });
     await page.locator('#voice-select').selectOption('anidub');
   }
+  await confirmAgeIfRequired();
   await ready('anidub', 2);
   check('Independent studio selection preserves episode two and plays real AniDUB video and audio', await playback());
   await page.screenshot({ path: path.join(output, `${name}-playback.png`), animations: 'disabled' });
