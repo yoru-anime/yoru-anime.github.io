@@ -114,12 +114,12 @@ try {
   await page.waitForFunction(() => state.player?.provider === 'anilibria' && state.player.hls?.url.endsWith('/media/anilibria-2'));
   assert.match(page.url(), /voice=anilibria/);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => state.player?.provider === 'anilibria' && state.player.hls?.url.endsWith('/media/anilibria-2'));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.player?.provider === 'anilibria' && state.player.hls?.url.endsWith('/media/anilibria-2'));
   await page.locator('[data-action=next-episode]').click();
   await page.waitForFunction(() => state.player?.episode?.number === 3 && state.player.hls?.url.endsWith('/media/anilibria-3'));
   await page.evaluate(() => { const route = parseRoute(); route.params.set('episode', '3'); history.replaceState(null, '', `#${route.pathname}?${route.params}`); });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => state.player?.episode?.number === 3 && state.player.hls?.url.endsWith('/media/anilibria-3'));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.player?.episode?.number === 3 && state.player.hls?.url.endsWith('/media/anilibria-3'));
   check('An alternative studio can add episodes absent from the original list; switching and reload preserve the studio');
 
   await page.evaluate(() => navigate('/catalog?q=fixture'));

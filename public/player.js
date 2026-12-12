@@ -35,7 +35,7 @@ function watchMarkup(release) {
         <button class="player-big-play" type="button" data-action="player-play" aria-label="Воспроизвести">${icon('play')}</button>
         <span class="player-feedback" id="player-feedback" role="status" aria-live="polite"></span>
         <div class="player-status" id="player-status" role="status">${playerLoading()}</div>
-        <button class="skip-opening" type="button" data-action="skip-opening" hidden>Пропустить опенинг${icon('chevron-right')}</button>
+        <button class="skip-opening" type="button" data-action="skip-opening" hidden><span class="skip-opening-label">Пропустить опенинг</span>${icon('chevron-right')}</button>
         <div class="player-controls" role="group" aria-label="Управление воспроизведением">
           <div class="player-seek"><div class="player-buffer" id="player-buffer"></div><input id="seek-input" type="range" min="0" max="1" step="0.1" value="0" disabled aria-label="Позиция воспроизведения"><output id="seek-preview" hidden></output></div>
           <div class="player-control-row">
@@ -289,6 +289,35 @@ function seekPlayer(offset) {
   playerFeedback(`${offset > 0 ? '+' : '−'}${Math.abs(offset)} с`);
 }
 
+function openingSkip(player = state.player) {
+  if (!player?.episode || player.loading || !Number.isFinite(player.video.duration) || player.video.duration <= 0) return null;
+  const { currentTime, duration } = player.video;
+  const { startAt, endAt } = player.episode.opening || {};
+  if (Number.isFinite(startAt) && Number.isFinite(endAt) && startAt >= 0 && endAt > startAt + 2 && endAt <= duration) {
+    return currentTime >= startAt && currentTime < endAt - 2 ? { target: endAt, exact: true } : null;
+  }
+  return currentTime < duration - 2 ? { target: Math.min(currentTime + 90, duration), exact: false } : null;
+}
+
+function syncOpeningSkip() {
+  const button = $('.skip-opening');
+  if (!button) return;
+  const skip = openingSkip();
+  button.hidden = !skip;
+  if (!skip) return;
+  button.dataset.mode = skip.exact ? 'opening' : 'forward';
+  $('.skip-opening-label', button).textContent = skip.exact ? 'Пропустить опенинг' : '+90 секунд';
+  button.title = skip.exact ? 'Перейти к концу опенинга' : 'Перемотать вперёд на 90 секунд';
+}
+
+function skipOpening() {
+  const skip = openingSkip();
+  if (!skip) return;
+  state.player.video.currentTime = skip.target;
+  playerFeedback(skip.exact ? 'Опенинг пропущен' : '+90 с');
+  syncOpeningSkip();
+}
+
 async function togglePlayerFullscreen() {
   const player = state.player;
   const frame = $('.player-frame');
@@ -526,5 +555,5 @@ function bindCustomControls(player) {
   refreshSubtitleMenu(player);
 }
 
-Object.assign(window, { watchMarkup, VOICE_LABELS, voiceEpisodes, paintVoices, loadPlayerVoices, switchVoice, refreshSubtitleMenu, togglePlayback, seekPlayer, togglePlayerFullscreen, bindCustomControls });
+Object.assign(window, { watchMarkup, VOICE_LABELS, voiceEpisodes, paintVoices, loadPlayerVoices, switchVoice, refreshSubtitleMenu, togglePlayback, seekPlayer, syncOpeningSkip, skipOpening, togglePlayerFullscreen, bindCustomControls });
 })();

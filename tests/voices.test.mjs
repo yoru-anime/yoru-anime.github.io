@@ -54,6 +54,21 @@ test('restricted releases cannot resolve an alternative voice', async () => {
   await assert.rejects(() => getVoiceEpisode(release, 'dreamcast', 1), error => error.status === 403);
 });
 
+test('resolved episodes retain the selected studio opening and ending markers', async () => {
+  const opening = { startAt: 34, endAt: 124 };
+  const ending = { startAt: 1300, endAt: 1390 };
+  const release = { alias: `libria-markers-${Date.now()}`, provider: 'anilibria', episodes: [
+    { number: 1, sources: { 720: 'https://cache.libria.fun/fixture/720.m3u8' }, opening, ending },
+    { number: 2, sources: { 720: 'https://cache.libria.fun/fixture/second.m3u8' } },
+  ] };
+  const marked = await getVoiceEpisode(release, 'anilibria', 1);
+  assert.deepEqual(marked.opening, opening);
+  assert.deepEqual(marked.ending, ending);
+  const unmarked = await getVoiceEpisode(release, 'anilibria', 2);
+  assert.equal(unmarked.opening, null);
+  assert.equal(unmarked.ending, null);
+});
+
 test('AniDUB retries temporary discovery failures and rejects a different year', async t => {
   let searches = 0;
   const asset = '/s3/' + 'b'.repeat(32);

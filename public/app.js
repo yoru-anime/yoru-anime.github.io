@@ -782,7 +782,8 @@ async function selectEpisode(number, options = {}) {
   player.sourceRefreshed = Boolean(options.recovering);
   player.awaitingVoice = Boolean(options.defer);
   player.provider = provider;
-  player.episode = { ...base, sources: provider === 'anilibria' ? base.sources : {}, opening: provider === 'anilibria' ? base.opening : null, ending: provider === 'anilibria' ? base.ending : null };
+  const primary = provider === (player.release.provider || 'anilibria');
+  player.episode = { ...base, sources: primary ? base.sources : {}, opening: primary ? base.opening : null, ending: primary ? base.ending : null };
   player.loading = true;
   player.generation++;
   player.hls?.destroy(); player.hls = null;
@@ -805,11 +806,13 @@ async function selectEpisode(number, options = {}) {
   $('.skip-opening').hidden = true;
   showPlayerStatus(playerLoading());
   if (options.defer) return;
-   if (provider !== 'anilibria' || (player.release.provider && player.release.provider !== 'anilibria')) {
+  if (provider !== 'anilibria' || (player.release.provider && player.release.provider !== 'anilibria')) {
     try {
       const resolved = await requestVoice(player, `/data/voices/${encodeURIComponent(player.release.alias)}/${provider}/${base.number}`, { timeout: 25_000, attempts: 2, signal: player.episodeRequest.signal });
       if (state.player !== player || selection !== player.selection) return;
       player.episode.sources = resolved.sources;
+      player.episode.opening = resolved.opening ?? null;
+      player.episode.ending = resolved.ending ?? null;
       player.sourceUrl = resolved.sourceUrl;
     } catch (error) {
       if (state.player !== player || selection !== player.selection) return;
@@ -911,6 +914,7 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
   if (!player?.episode) return;
   player.loading = true;
   player.playback = { resume, playing };
+  $('.skip-opening').hidden = true;
   player.generation += 1;
   const generation = player.generation;
   player.hls?.destroy();
@@ -946,6 +950,7 @@ async function attachSource(quality, { resume = 0, playing = true } = {}) {
       player.loading = false;
       player.previousPlayback = null;
       hidePlayerStatus();
+      syncOpeningSkip();
     }
   };
   player.metadataListener = () => {
@@ -1019,11 +1024,13 @@ function bindPlayerEvents(video) {
     player.loading = false;
     player.previousPlayback = null;
     if (video.paused) hidePlayerStatus();
+    syncOpeningSkip();
   });
   video.addEventListener('playing', () => {
     if (state.player?.video !== video) return;
     state.player.loading = false;
     hidePlayerStatus();
+    syncOpeningSkip();
   });
   video.addEventListener('waiting', () => {
     if (state.player?.video !== video || video.paused) return;
@@ -1035,8 +1042,7 @@ function bindPlayerEvents(video) {
     const player = state.player;
     if (player?.video !== video || player.loading) return;
     saveProgress();
-    const opening = player.episode?.opening;
-    $('.skip-opening').hidden = !opening || video.currentTime < opening.startAt || video.currentTime > opening.endAt - 2;
+    syncOpeningSkip();
   });
   video.addEventListener('pause', () => saveProgress(true));
   video.addEventListener('ended', () => {
@@ -1225,7 +1231,7 @@ document.addEventListener('click', async event => {
       break;
     }
     case 'play-video': if (state.player) { hidePlayerStatus(); state.player.video.play().catch(() => showPlayerError('Браузер не смог запустить видео. Нажми кнопку воспроизведения в плеере.')); } break;
-    case 'skip-opening': if (state.player?.episode.opening) state.player.video.currentTime = state.player.episode.opening.endAt; break;
+    case 'skip-opening': skipOpening(); break;
     case 'cinema': {
       const active = document.body.classList.toggle('cinema');
       button.setAttribute('aria-pressed', String(active));
