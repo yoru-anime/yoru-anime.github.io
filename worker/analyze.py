@@ -25,7 +25,10 @@ def run(arguments, timeout=1200):
     # Logs from ffmpeg contain expiring signed media links; keep them off CI logs.
     result = subprocess.run(arguments, capture_output=True, timeout=timeout)
     if result.returncode:
-        raise RuntimeError(f"{Path(arguments[0]).name} failed (exit {result.returncode})")
+        detail = result.stderr.decode('utf-8', errors='replace')
+        detail = re.sub(r'(?:https?://|/media/)[^\s\"\']+', '[signed media]', detail)
+        detail = ' | '.join(detail.splitlines()[-5:])[-1500:]
+        raise RuntimeError(f"{Path(arguments[0]).name} failed (exit {result.returncode}): {detail}")
     return result.stdout
 
 
@@ -92,17 +95,19 @@ def download_playlist(backend, sources, directory):
     if not durations or len(durations) > 6000 or not 10 <= duration <= 14400 or any(value <= 0 or value > 60 for value in durations):
         raise ValueError('Invalid episode playlist duration')
     resources = {}
-    def local(value):
+    fragmented = '#EXT-X-MAP:' in text
+    def local(value, suffix='.ts'):
         remote = media_url(backend, {'480': urllib.parse.urljoin(url, value)})
         if remote not in resources:
-            resources[remote] = f'resource-{len(resources):05d}.bin'
+            resources[remote] = f'resource-{len(resources):05d}{suffix}'
         return resources[remote]
     lines = []
     for line in text.splitlines():
         if line.startswith('#'):
-            lines.append(re.sub(r'URI="([^"]+)"', lambda match: f'URI="{local(match[1])}"', line))
+            suffix = '.key' if line.startswith(('#EXT-X-KEY:', '#EXT-X-SESSION-KEY:')) else '.mp4'
+            lines.append(re.sub(r'URI="([^"]+)"', lambda match: f'URI="{local(match[1], suffix)}"', line))
         else:
-            lines.append(local(line.strip()) if line.strip() else '')
+            lines.append(local(line.strip(), '.m4s' if fragmented else '.ts') if line.strip() else '')
     def download(item):
         remote, filename = item
         (directory / filename).write_bytes(read_media(backend, remote))

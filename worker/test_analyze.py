@@ -4,6 +4,9 @@ from analyze import spoken_ads, repeated_section, verify_duration, download_play
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
+import os
+import shutil
+import subprocess
 
 
 class AnalysisTest(unittest.TestCase):
@@ -74,12 +77,40 @@ class AnalysisTest(unittest.TestCase):
             local, duration = download_playlist(backend, {'480': '/media/playlist'}, Path(temporary))
             text = local.read_text(encoding='utf-8')
             self.assertEqual(duration, 20)
-            self.assertIn('URI="resource-00000.bin"', text)
-            self.assertLess(text.index('resource-00001.bin'), text.index('resource-00002.bin'))
-            self.assertIn(b'/media/second?age=confirmed', (Path(temporary) / 'resource-00002.bin').read_bytes())
+            self.assertIn('URI="resource-00000.key"', text)
+            self.assertLess(text.index('resource-00001.ts'), text.index('resource-00002.ts'))
+            self.assertIn(b'/media/second?age=confirmed', (Path(temporary) / 'resource-00002.ts').read_bytes())
         with tempfile.TemporaryDirectory() as temporary, patch('analyze.read_media', side_effect=lambda _, url, *args: playlist if url.endswith('/media/playlist') else (_ for _ in ()).throw(RuntimeError('missing segment'))):
             with self.assertRaises(RuntimeError):
                 download_playlist(backend, {'480': '/media/playlist'}, Path(temporary))
+
+    @unittest.skipUnless(os.environ.get('YORU_TEST_FFMPEG') or shutil.which('ffmpeg'), 'ffmpeg is not installed')
+    def test_downloaded_encrypted_hls_decodes_with_real_ffmpeg(self):
+        ffmpeg = os.environ.get('YORU_TEST_FFMPEG') or shutil.which('ffmpeg')
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'source'
+            target = Path(temporary) / 'download'
+            source.mkdir()
+            target.mkdir()
+            key = source / 'sample.key'
+            key.write_bytes(bytes(range(16)))
+            info = source / 'keyinfo.txt'
+            info.write_text(f'sample.key\n{key.as_posix()}\n', encoding='utf-8')
+            made = subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=96x54:r=8',
+                '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000', '-t', '12', '-c:v', 'libx264', '-g', '32', '-c:a', 'aac',
+                '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_key_info_file', str(info), str(source / 'sample.m3u8')], capture_output=True)
+            self.assertEqual(made.returncode, 0, made.stderr.decode(errors='replace'))
+            playlist = (source / 'sample.m3u8').read_text().replace('sample.key', '/media/sample.key')
+            for file in source.glob('*.ts'):
+                playlist = playlist.replace(file.name, '/media/' + file.name)
+            def read(_, url, *args):
+                return playlist.encode() if url.endswith('/media/playlist') else (source / url.split('/')[-1]).read_bytes()
+            with patch('analyze.read_media', side_effect=read):
+                local, duration = download_playlist('https://backend.example', {'480': '/media/playlist'}, target)
+            self.assertGreaterEqual(duration, 12)
+            decoded = subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-xerror', '-allowed_extensions', 'ALL',
+                '-protocol_whitelist', 'file,crypto,data', '-i', str(local), '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'], capture_output=True)
+            self.assertEqual(decoded.returncode, 0, decoded.stderr.decode(errors='replace'))
 
 
 if __name__ == '__main__':
