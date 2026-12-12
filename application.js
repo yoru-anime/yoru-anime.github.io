@@ -1,5 +1,5 @@
 'use strict';
-const PLAYER_SCRIPT_URL = '/player.js?v=d103d655f858f35f';
+const PLAYER_SCRIPT_URL = '/player.js?v=8bb6d58e471e4bc5';
 ;
 'use strict';
 
