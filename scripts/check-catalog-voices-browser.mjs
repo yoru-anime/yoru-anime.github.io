@@ -119,7 +119,7 @@ try {
   await page.locator('#voice-select').selectOption('anidub');
   await page.waitForFunction(() => parseRoute().params.get('voice') === 'anidub' && state.player.provider === 'anidub');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => state.player?.provider === 'anidub' && state.player.hls);
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.player?.provider === 'anidub' && state.player.hls);
   check('Switching studio in the player updates the catalog voice URL so reload keeps the latest choice');
 
   await page.evaluate(() => navigate('/catalog?q=fixture'));

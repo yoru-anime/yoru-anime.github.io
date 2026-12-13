@@ -20,6 +20,7 @@ const requests = [];
 const check = name => { report.checks.push(name); console.log(`OK ${name}`); };
 let outage = true;
 let releaseOutage = false;
+let nativeRoutes = false;
 let recoveryMode = '';
 const recoveryGate = Promise.withResolvers();
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true });
@@ -59,7 +60,7 @@ await context.route(`${backend}/**`, async route => {
   if (url.pathname.startsWith('/data/voices/')) {
     const provider = url.searchParams.get('provider');
     const parts = url.pathname.split('/');
-    if (provider) return route.fulfill({ json: { voices: [{ provider, episodes: provider === 'anilibria' ? [2, 3] : [1, 2] }], unavailable: [] } });
+    if (provider) return route.fulfill({ json: { voices: [{ provider, episodes: provider === 'anilibria' ? [2, 3] : [1, 2], ...(nativeRoutes ? { sourceUrl: provider === 'dreamcast' ? 'https://dreamerscast.com/home/release/101-independent' : provider === 'anidub' ? 'https://www.anidub.com/102-independent.html' : `https://www.aniliberty.top/anime/releases/${base.alias}` } : {}) }], unavailable: [] } });
     return route.fulfill({ json: { sources: { 720: `/media/${parts[4]}-${parts[5]}` }, sourceUrl: `https://dreamerscast.com/home/release/101-independent` } });
   }
   return route.fulfill({ status: 404 });
@@ -133,12 +134,52 @@ try {
   assert.deepEqual(report.errors, []);
   check('Merged cards route to the chosen studio identity, and native AniDUB aliases are playable rather than treated as removed links');
 
+  nativeRoutes = true;
+  await page.evaluate(() => { state.catalogVoiceStatuses.clear(); state.releases.clear(); });
+  await page.evaluate(alias => navigate(`/anime/${alias}`), base.alias);
+  await page.locator('#detail-voice-select option[value=dreamcast]:enabled').waitFor({ state: 'attached' });
+  await page.locator('#detail-voice-select').selectOption('dreamcast');
+  await page.locator('#detail-dialog .episode-number[data-episode="2"]').click();
+  await page.waitForFunction(() => state.player?.release.alias === 'dreamcast-101' && state.player.episode?.number === 2 && state.player.hls?.url.endsWith('/media/dreamcast-2'));
+  assert.match(page.url(), /watch\/dreamcast-101\?episode=2&voice=dreamcast/);
   releaseOutage = true;
-  await page.evaluate(alias => {
+  const beforeNativeReload = requests.length;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.player?.release.alias === 'dreamcast-101' && state.player.episode?.number === 2 && state.player.hls?.url.endsWith('/media/dreamcast-2'));
+  assert.equal(requests.slice(beforeNativeReload).some(value => value.startsWith(`/data/release/${base.alias}`)), false);
+  check('A studio discovered in another release opens its native identity and reloads while the original release is unavailable');
+
+  await page.locator('#voice-select option[value=anidub]:enabled').waitFor({ state: 'attached' });
+  await page.evaluate(() => {
+    const p = state.player;
+    p.loading = false;
+    p.video.pause();
+    p.video.currentTime = 37;
+  });
+  await page.locator('#speed-select').selectOption('1.5');
+  await page.locator('#voice-select').selectOption('anidub');
+  await page.waitForFunction(() => state.player?.release.alias === 'anidub-102' && state.player.episode?.number === 2 && state.player.hls?.url.endsWith('/media/anidub-2'));
+  assert.match(page.url(), /watch\/anidub-102\?episode=2&voice=anidub/);
+  await page.evaluate(() => {
+    const video = state.player.video;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 1440 });
+    video.dispatchEvent(new Event('loadedmetadata'));
+  });
+  assert.deepEqual(await page.evaluate(() => ({ resume: state.player.playback.resume, position: state.player.video.currentTime, playing: state.player.playback.playing, speed: state.player.video.playbackRate })), { resume: 37, position: 37, playing: false, speed: 1.5 });
+  const beforeSwitchedReload = requests.length;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.player?.release.alias === 'anidub-102' && state.player.hls?.url.endsWith('/media/anidub-2'));
+  assert.equal(requests.slice(beforeSwitchedReload).some(value => value.startsWith(`/data/release/${base.alias}`) || value.startsWith('/data/release/dreamcast-101')), false);
+  check('Switching studios verifies the native release, preserves episode, paused position and speed, and reloads without the prior release');
+
+  await page.evaluate(() => { state.catalogVoiceStatuses.clear(); state.settings.speed = 1; });
+  nativeRoutes = false;
+  releaseOutage = true;
+  await page.evaluate(original => {
     state.releases.clear();
-    const { catalogSources, ...item } = state.items.get(alias);
-    state.items.set(alias, item);
-  }, base.alias);
+    const { catalogSources, ...item } = original;
+    state.items.set(item.alias, item);
+  }, base);
   await page.evaluate(alias => navigate(`/anime/${alias}`), base.alias);
   await page.locator('#detail-dialog .release-alternative').first().waitFor();
   assert.equal(await page.locator('#detail-dialog .release-alternative').count(), 1);

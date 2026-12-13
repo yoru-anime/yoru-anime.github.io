@@ -14,9 +14,11 @@ if (backendIP && isIP(backendIP) !== 4) throw new Error('YORU_TEST_BACKEND_IP mu
 const alias = process.env.YORU_TEST_ALIAS || 'anidub-11781';
 const provider = process.env.YORU_TEST_PROVIDER || 'anidub';
 const episode = Number(process.env.YORU_TEST_EPISODE || 2);
+const alternativeProvider = process.env.YORU_TEST_ALTERNATIVE_PROVIDER || '';
+if (alternativeProvider && (!['anilibria', 'dreamcast', 'anidub'].includes(alternativeProvider) || alternativeProvider === provider)) throw new Error('YORU_TEST_ALTERNATIVE_PROVIDER must select a different supported studio.');
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
-const report = { site, alias, provider, episode, backendIP: backendIP || null, checks: [], errors: [], dataResponses: [], networkErrors: [], startedAt: new Date().toISOString() };
+const report = { site, alias, provider, episode, alternativeProvider: alternativeProvider || null, backendIP: backendIP || null, checks: [], errors: [], dataResponses: [], networkErrors: [], startedAt: new Date().toISOString() };
 const check = (name, details = {}) => { report.checks.push({ name, ...details }); console.log(`OK ${name}`); };
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required', ...(backendIP ? [`--host-resolver-rules=MAP ${new URL(deployment.backendOrigin).hostname} ${backendIP}`] : [])] });
 const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1440, height: 1000 } });
@@ -118,7 +120,8 @@ try {
     }
     check('The late visual banner preserves its actual story scene and applies only confirmed speech muting');
   }
-  const alternative = await page.locator('#voice-select option:enabled').evaluateAll((options, provider) => options.find(option => option.value !== provider)?.value, provider);
+  const alternative = await page.locator('#voice-select option:enabled').evaluateAll((options, { provider, requested }) => options.find(option => requested ? option.value === requested : option.value !== provider)?.value, { provider, requested: alternativeProvider });
+  if (alternativeProvider) assert.equal(alternative, alternativeProvider, 'The requested alternative studio must be available for the selected episode.');
   if (alternative) {
     await page.locator('#voice-select').selectOption(alternative);
     await page.waitForFunction(expected => state.player?.provider === expected && !state.player.loading && state.player.video.readyState >= 3 && state.player.video.videoWidth > 0, alternative, { timeout: 90_000 });

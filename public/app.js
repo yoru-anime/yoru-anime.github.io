@@ -65,6 +65,7 @@ const state = {
   catalogSelections: new Map(),
   detailVoiceController: null,
   releaseRecoveryController: null,
+  voiceTransition: null,
   routeId: 0,
   detailId: 0,
   view: '',
@@ -587,7 +588,26 @@ function watchRoute(alias, episode, voice = chosenCatalogVoice(alias)) {
 }
 
 function catalogSourceAlias(alias, provider) {
-  return state.items.get(alias)?.catalogSources?.find(source => source.provider === provider)?.alias || alias;
+  const known = state.items.get(alias)?.catalogSources?.find(source => source.provider === provider)?.alias;
+  if (known) return known;
+  const voice = state.catalogVoiceStatuses.get(alias)?.[provider]?.voice;
+  try {
+    const url = new URL(voice?.sourceUrl);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return alias;
+    if (provider === 'dreamcast' && url.hostname === 'dreamerscast.com') {
+      const id = url.pathname.match(/^\/home\/release\/([1-9]\d{0,6})-[a-z0-9-]+$/i)?.[1];
+      if (id) return `dreamcast-${id}`;
+    }
+    if (provider === 'anidub' && /^(?:www\.)?anidub\.com$/.test(url.hostname)) {
+      const id = url.pathname.match(/^\/([1-9]\d{0,6})-[^/]+\.html$/)?.[1];
+      if (id) return `anidub-${id}`;
+    }
+    if (provider === 'anilibria' && /^(?:www\.)?(?:aniliberty|anilibria)\.top$/.test(url.hostname)) {
+      const nativeAlias = url.pathname.match(/^\/anime\/releases\/([a-z0-9][a-z0-9-]{0,179})$/i)?.[1];
+      if (nativeAlias && !/^(?:dreamcast|anidub|animevost)-/.test(nativeAlias)) return nativeAlias;
+    }
+  } catch { /* No independently verified studio identity yet. */ }
+  return alias;
 }
 
 async function openDetail(alias) {
@@ -714,6 +734,8 @@ async function renderWatch(alias, params, requestId) {
       renderAgeConfirmation(release);
       return;
     }
+    const transition = state.voiceTransition?.alias === alias && state.voiceTransition.episode === Number(params.get('episode')) ? state.voiceTransition : null;
+    state.voiceTransition = null;
     main.innerHTML = watchMarkup(release);
     const video = $('#anime-video');
     video.volume = Number.isFinite(Number(state.settings.volume)) ? Math.max(0, Math.min(1, Number(state.settings.volume))) : 0.8;
@@ -723,10 +745,10 @@ async function renderWatch(alias, params, requestId) {
     bindPlayerEvents(video);
     bindCustomControls(state.player);
     decoratePlayer();
-    const savedVoice = params.get('voice') || state.library.history[alias]?.release.provider || state.settings.voice || release.provider;
+    const savedVoice = transition?.provider || params.get('voice') || state.library.history[alias]?.release.provider || state.settings.voice || release.provider;
     const preferred = Object.hasOwn(VOICE_LABELS, savedVoice) ? savedVoice : release.provider || 'anilibria';
     state.player.requestedEpisode = Number(params.get('episode')) || savedEpisode(release);
-    if (release.episodes.length) selectEpisode(state.player.requestedEpisode, { provider: preferred, defer: preferred !== (release.provider || 'anilibria') || !release.episodes.some(episodeAvailable) });
+    if (release.episodes.length) selectEpisode(state.player.requestedEpisode, { provider: preferred, defer: preferred !== (release.provider || 'anilibria') || !release.episodes.some(episodeAvailable), ...(transition ? { resume: transition.resume, playing: transition.playing } : {}) });
     else state.player.awaitingVoice = true;
     loadPlayerVoices(state.player, preferred);
   } catch (error) {
@@ -1170,6 +1192,7 @@ async function routeChanged() {
   const requestId = ++state.routeId;
   state.releaseRecoveryController?.abort();
   const route = parseRoute();
+  if (state.voiceTransition && route.pathname !== `/watch/${state.voiceTransition.alias}`) state.voiceTransition = null;
   if (route.pathname !== '/catalog' && !route.pathname.startsWith('/anime/')) { state.catalogVoiceController?.abort(); state.catalogSession = null; }
   if (!route.pathname.startsWith('/anime/')) state.detailVoiceController?.abort();
   closeSearchSuggestions();
