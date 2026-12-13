@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { ROOT } from '../lib/source.mjs';
 import { readDeployment } from '../lib/deployment.mjs';
@@ -8,14 +9,16 @@ import { ANALYSIS_VERSION } from '../lib/media-analysis.mjs';
 
 const deployment = await readDeployment();
 const site = process.env.SITE_URL || deployment.siteOrigin;
+const backendIP = process.env.YORU_TEST_BACKEND_IP || '';
+if (backendIP && isIP(backendIP) !== 4) throw new Error('YORU_TEST_BACKEND_IP must be an IPv4 address.');
 const alias = process.env.YORU_TEST_ALIAS || 'anidub-11781';
 const provider = process.env.YORU_TEST_PROVIDER || 'anidub';
 const episode = Number(process.env.YORU_TEST_EPISODE || 2);
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
-const report = { site, alias, provider, episode, checks: [], errors: [], dataResponses: [], networkErrors: [], startedAt: new Date().toISOString() };
+const report = { site, alias, provider, episode, backendIP: backendIP || null, checks: [], errors: [], dataResponses: [], networkErrors: [], startedAt: new Date().toISOString() };
 const check = (name, details = {}) => { report.checks.push({ name, ...details }); console.log(`OK ${name}`); };
-const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required', ...(backendIP ? [`--host-resolver-rules=MAP ${new URL(deployment.backendOrigin).hostname} ${backendIP}`] : [])] });
 const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
 page.on('pageerror', error => report.errors.push(error.message));

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { isIP } from 'node:net';
 import { ROOT } from '../lib/source.mjs';
 import { buildPages } from '../lib/pages.mjs';
 import { readDeployment } from '../lib/deployment.mjs';
@@ -14,6 +15,8 @@ const remote = run('git', ['remote', 'get-url', 'origin']);
 const repository = remote.match(/^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/)?.[1];
 if (!repository) throw new Error('An HTTPS GitHub origin is required.');
 const config = await readDeployment();
+const backendIP = process.env.YORU_TEST_BACKEND_IP || '';
+if (backendIP && (!process.argv.includes('--browser-check') || isIP(backendIP) !== 4)) throw new Error('YORU_TEST_BACKEND_IP requires --browser-check and an IPv4 address.');
 const tunnel = await tunnelState();
 const useTunnel = process.argv.includes('--tunnel');
 if (useTunnel && !tunnel) throw new Error('No active public tunnel was found.');
@@ -22,7 +25,7 @@ if (process.argv.includes('--browser-check')) {
   // Some desktop networks reach Vercel in Chrome while Node TCP connections
   // time out. Verify the same backend through real browser CORS in that case.
   const { chromium } = await import('playwright');
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: backendIP ? [`--host-resolver-rules=MAP ${new URL(build.backendOrigin).hostname} ${backendIP}`] : [] });
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -65,4 +68,4 @@ console.log(run('git', ['push', '--set-upstream', 'origin', 'gh-pages'], directo
 run('gh', ['api', `repos/${repository}/pages`, '--method', 'PUT', '--input', '-'], ROOT, JSON.stringify({ build_type: 'legacy', source: { branch: 'gh-pages', path: '/' } }));
 run('gh', ['api', `repos/${repository}/pages/builds`, '--method', 'POST']);
 const settings = JSON.parse(run('gh', ['api', `repos/${repository}/pages`]));
-console.log(JSON.stringify({ site: settings.html_url, sourceCommit, deploymentCommit: run('git', ['rev-parse', 'HEAD'], directory), branch: settings.source.branch, backend: build.backendOrigin }, null, 2));
+console.log(JSON.stringify({ site: settings.html_url, sourceCommit, deploymentCommit: run('git', ['rev-parse', 'HEAD'], directory), branch: settings.source.branch, backend: build.backendOrigin, backendIP: backendIP || null }, null, 2));
