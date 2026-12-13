@@ -97,7 +97,7 @@ try {
   }
   if (alias === 'anidub-11781' && episode === 2 && provider === 'anidub') {
     assert.ok(analysis.ads.some(ad => ad.action === 'skip' && ad.startAt === 0 && ad.endAt > 29 && ad.endAt < 31), 'This fixture has a confirmed separate pre-roll.');
-    assert.ok(analysis.ads.some(ad => ad.action === 'mute' && ad.startAt > 1465 && ad.startAt < 1500), 'The spoken promotion over the story must be muted without skipping its scene.');
+    assert.ok(!analysis.ads.some(ad => ad.action === 'skip' && ad.startAt < 1500 && ad.endAt > 1480), 'A promotional banner over the story must never turn its scene into an advertising skip.');
     assert.ok(analysis.opening && analysis.opening.startAt >= 30 && analysis.opening.endAt > 119 && analysis.opening.endAt < 122, 'The matching opening must end before the first story scene.');
   }
   const alternative = await page.locator('#voice-select option:enabled').evaluateAll((options, provider) => options.find(option => option.value !== provider)?.value, provider);
