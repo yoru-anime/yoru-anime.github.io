@@ -136,16 +136,16 @@ class AnalysisTest(unittest.TestCase):
         self.assertGreater(limited['startAt'], dialogue['endAt'])
 
     def test_visual_advertising_only_requests_speech_recognition(self):
-        header = 'text\tconf\tleft\ttop\twidth\theight\n'
-        brand = '1XBET\t90\t920\t30\t180\t40\n'
-        bonus = 'БОНУС\t90\t100\t600\t90\t40\n'
+        header = 'level\ttext\tconf\tleft\ttop\twidth\theight\n'
+        brand = '5\t1XBET\t90\t920\t30\t180\t40\n'
+        bonus = '5\tБОНУС\t90\t100\t600\t90\t40\n'
         self.assertTrue(advertising_text(header + brand + bonus))
         self.assertFalse(advertising_text(header + brand))
         self.assertFalse(advertising_text(header + bonus))
-        self.assertTrue(advertising_text(header + 'IXBET\t47.9\t920\t30\t180\t40\n' + bonus))
-        self.assertTrue(advertising_text(header + bonus + 'ДЕПОЗИТ\t96\t304\t190\t69\t13\n'))
-        self.assertFalse(advertising_text(header + 'IXBET\t47.9\t920\t30\t180\t40\n'))
-        self.assertFalse(advertising_text(header + 'СТАВКА\t90\t20\t10\t90\t40\nСЛЫШУ\t90\t120\t10\t90\t40\n'))
+        self.assertTrue(advertising_text(header + '5\tIXBET\t47.9\t920\t30\t180\t40\n' + bonus))
+        self.assertTrue(advertising_text(header + bonus + '5\tДЕПОЗИТ\t96\t304\t190\t69\t13\n'))
+        self.assertFalse(advertising_text(header + '5\tIXBET\t47.9\t920\t30\t180\t40\n'))
+        self.assertFalse(advertising_text(header + '5\tСТАВКА\t90\t20\t10\t90\t40\n5\tСЛЫШУ\t90\t120\t10\t90\t40\n'))
         self.assertEqual(spoken_ads([{'startAt': 10, 'endAt': 15, 'text': 'Нам пора идти к воротам.'}], [], 100), [])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

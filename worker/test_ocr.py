@@ -1,15 +1,44 @@
 import gzip
 import hashlib
 import io
+import csv
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from ocr import prepare_models
+from analyze import ocr_text, ocr_data
 
 
 class OCRModelTest(unittest.TestCase):
+    def test_plain_text_output_is_rejected_instead_of_losing_all_coordinates(self):
+        with patch('analyze.ocr_data', return_value=Path('weights')), patch('analyze.run', return_value=b'1XBET BONUS\n'):
+            with self.assertRaisesRegex(RuntimeError, 'TSV format'):
+                ocr_text(Path('card.png'))
+
+    @unittest.skipUnless(shutil.which('tesseract'), 'Tesseract CLI is not installed')
+    def test_real_cli_returns_word_coordinates_with_only_verified_weights(self):
+        from PIL import Image, ImageDraw, ImageFont
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            weights = root / 'weights'
+            weights.mkdir()
+            cached = ocr_data()
+            for language in ('eng', 'rus'):
+                shutil.copyfile(cached / f'{language}.traineddata', weights / f'{language}.traineddata')
+            self.assertFalse((weights / 'configs').exists())
+            image = root / 'card.png'
+            picture = Image.new('RGB', (1000, 180), 'white')
+            ImageDraw.Draw(picture).text((60, 50), '1XBET BONUS', font=ImageFont.load_default(size=60), fill='black')
+            picture.save(image)
+            with patch('analyze.ocr_data', return_value=weights):
+                rows = list(csv.DictReader(io.StringIO(ocr_text(image)), delimiter='\t'))
+            words = [row for row in rows if row['text'].strip() and float(row['conf']) >= 60]
+            self.assertIn('BONUS', ' '.join(row['text'] for row in words))
+            self.assertTrue(all(int(row['width']) > 0 and int(row['height']) > 0 for row in words))
+
     def test_verified_cache_works_without_network_and_replaces_corruption(self):
         data = b'verified OCR weights'
         expected = hashlib.sha256(data).hexdigest()

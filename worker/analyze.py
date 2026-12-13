@@ -57,8 +57,13 @@ def ocr_data():
 
 
 def ocr_text(image):
-    return run(['tesseract', str(image), 'stdout', '--tessdata-dir', str(ocr_data()),
-        '-l', 'eng+rus', '--oem', '1', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+    # A private tessdata directory contains verified weights, not the distro's
+    # configs/tsv file. Set the renderer directly instead of silently getting TXT.
+    text = run(['tesseract', str(image), 'stdout', '--tessdata-dir', str(ocr_data()),
+        '-l', 'eng+rus', '--oem', '1', '--psm', '11', '-c', 'tessedit_create_tsv=1'], timeout=30).decode('utf-8')
+    if not {'level', 'left', 'top', 'width', 'height', 'conf', 'text'} <= set(text.split('\n', 1)[0].rstrip('\r').split('\t')):
+        raise RuntimeError('Tesseract did not return word coordinates in TSV format')
+    return text
 
 
 def api(backend, secret, action, body):
@@ -514,7 +519,7 @@ def process(job, backend, directory, model):
         print(json.dumps({'advertising': ad}), flush=True)
         if ad['startAt'] < 4 and ad['action'] != 'skip':
             print(json.dumps({'unconfirmedPrerollSpeech': [cue for cue in transcript if cue['startAt'] < ad['endAt']]}), flush=True)
-    return {'version': 7, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
+    return {'version': 8, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
 
 
 def main():
