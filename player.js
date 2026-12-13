@@ -126,6 +126,7 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
       const result = await requestVoice(player, `/data/voices/${encodeURIComponent(player.release.alias)}?provider=${provider}`, { timeout: 26_000, attempts: 1, signal: controller.signal });
       if (!current()) return;
       voice = result.voices.find(item => item.provider === provider);
+      cacheCatalogVoice(player.release.alias, provider, result);
       player.voices.voices = player.voices.voices.filter(item => item.provider !== provider);
       player.voices.unavailable = player.voices.unavailable.filter(item => item.provider !== provider);
       if (voice) {
@@ -154,22 +155,36 @@ async function loadPlayerVoices(player, preferred = 'anilibria') {
     const selected = player.voices.voices.find(item => item.provider === preferred && item.episodes.includes(number)) || player.voices.voices.find(item => item.episodes.includes(number));
     if (selected) {
       if (selected.provider !== preferred) toast(`${VOICE_LABELS[preferred]} сейчас недоступна для этой серии. Выбрана ${VOICE_LABELS[selected.provider]}.`);
-      await selectEpisode(number, { provider: selected.provider, ...player.playback });
+      await switchVoice(selected.provider, number);
     } else if (!player.voices.pending.length) {
       const first = player.voices.voices.find(item => item.episodes.length);
-      if (first) await selectEpisode(first.episodes[0], { provider: first.provider, ...player.playback });
+      if (first) await switchVoice(first.provider, first.episodes[0]);
       else { player.awaitingVoice = false; showPlayerError('Доступных серий пока нет. Попробуй позже или открой страницу источника.'); }
     }
   }));
 }
 
-async function switchVoice(provider) {
+async function switchVoice(provider, requestedNumber) {
   const player = state.player;
-  if (!player?.episode || provider === player.provider && !player.awaitingVoice) return;
-  if (!player.voices?.voices.some(voice => voice.provider === provider && voice.episodes.includes(player.episode.number))) return;
+  const number = requestedNumber || player?.episode?.number;
+  if (!player || !number || provider === player.provider && !player.awaitingVoice && number === player.episode?.number) return;
+  if (!player.voices?.voices.some(voice => voice.provider === provider && voice.episodes.includes(number))) return;
+  const change = player.voiceSwitch = (player.voiceSwitch || 0) + 1;
+  const selection = player.selection;
+  const alias = catalogSourceAlias(player.release.alias, provider);
+  if (alias !== player.release.alias) {
+    try { await loadRelease(alias); }
+    catch (error) { if (state.player === player && player.voiceSwitch === change && player.selection === selection) { if (player.awaitingVoice) showPlayerError(error.message); else toast(error.message); } return; }
+    if (state.player !== player || player.voiceSwitch !== change || player.selection !== selection) return;
+    state.voiceTransition = { alias, provider, episode: number, resume: player.loading ? player.playback?.resume || 0 : player.video.currentTime, playing: player.loading ? player.playback?.playing ?? true : !player.video.paused };
+    state.settings.voice = provider;
+    saveStorage(SETTINGS, state.settings);
+    navigate(watchRoute(alias, number, provider));
+    return;
+  }
   const resume = player.loading ? player.playback?.resume || 0 : player.video.currentTime;
   const playing = player.loading ? player.playback?.playing ?? true : !player.video.paused;
-  const selected = await selectEpisode(player.episode.number, { provider, resume, playing });
+  const selected = await selectEpisode(number, { provider, resume, playing });
   if (selected && state.player === player && player.provider === provider) {
     state.settings.voice = provider;
     saveStorage(SETTINGS, state.settings);
