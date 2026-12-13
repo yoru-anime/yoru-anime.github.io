@@ -25,6 +25,11 @@ class AnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(ads[0]['startAt'], 3.85)
         self.assertAlmostEqual(ads[0]['endAt'], 9.25)
         self.assertEqual(spoken_ads([cues[0], cues[-1]], [], 100), [])
+        broken_brand, = spoken_ads([{'startAt': 110.14, 'endAt': 117.32,
+            'text': 'Хочешь 400 долларов? Найди сайт 1XB, получай бонус за регистрацию и делай ставки на киберспорт.'}], [], 1600)
+        self.assertEqual(broken_brand['action'], 'mute')
+        self.assertAlmostEqual(broken_brand['startAt'], 109.99)
+        self.assertEqual(spoken_ads([{'startAt': 1, 'endAt': 4, 'text': 'В кабинете 1XB нас ждут.'}], [], 100), [])
 
     def test_shifted_repeat_requires_picture_and_audio(self):
         rng = np.random.default_rng(42)
@@ -87,7 +92,8 @@ class AnalysisTest(unittest.TestCase):
     def test_split_campaign_with_deliberate_pauses_keeps_its_verified_preroll(self):
         cues = [
             {'startAt': 3.14, 'endAt': 6.5, 'text': 'У меня такая сложная работа, но я так люблю простые вещи.'},
-            {'startAt': 7.8, 'endAt': 12.3, 'text': 'Одно движение. Одно нажатие.'},
+            {'startAt': 7.8, 'endAt': 9.76, 'text': 'Одно движение.'},
+            {'startAt': 9.76, 'endAt': 12.3, 'text': 'Одно нажатия.'},
             {'startAt': 16.6, 'endAt': 18.66, 'text': 'Одно прикосновение.'},
             {'startAt': 22.84, 'endAt': 24.86, 'text': 'Одна любовь.'},
             {'startAt': 25.85, 'endAt': 29.28, 'text': 'Один клик, один X-Bat.'},
@@ -102,8 +108,8 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(completed['action'], 'skip')
             self.assertEqual(completed['startAt'], 0)
             self.assertAlmostEqual(completed['endAt'], 30.155125)
-        dialogue = dict(cues[2], text='Одно прикосновение к этому камню опасно.')
-        limited, = spoken_ads([*cues[:2], dialogue, *cues[3:]], [], 1600)
+        dialogue = dict(cues[3], text='Одно прикосновение к этому камню опасно.')
+        limited, = spoken_ads([*cues[:3], dialogue, *cues[4:]], [], 1600)
         self.assertGreater(limited['startAt'], dialogue['endAt'])
 
     def test_visual_advertising_only_requests_speech_recognition(self):
@@ -113,6 +119,10 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(advertising_text(header + brand + bonus))
         self.assertFalse(advertising_text(header + brand))
         self.assertFalse(advertising_text(header + bonus))
+        self.assertTrue(advertising_text(header + 'IXBET\t47.9\t920\t30\t180\t40\n' + bonus))
+        self.assertTrue(advertising_text(header + bonus + 'ДЕПОЗИТ\t96\t304\t190\t69\t13\n'))
+        self.assertFalse(advertising_text(header + 'IXBET\t47.9\t920\t30\t180\t40\n'))
+        self.assertFalse(advertising_text(header + 'СТАВКА\t90\t20\t10\t90\t40\nСЛЫШУ\t90\t120\t10\t90\t40\n'))
         self.assertEqual(spoken_ads([{'startAt': 10, 'endAt': 15, 'text': 'Нам пора идти к воротам.'}], [], 100), [])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -142,6 +152,10 @@ class AnalysisTest(unittest.TestCase):
             self.assertTrue(promotional_graphic(image, header + logo + copy))
             self.assertFalse(promotional_graphic(image, header + logo))
             self.assertFalse(promotional_graphic(image, header + '1ХВЕТ\t90\t920\t30\t180\t40\n' + copy))
+            crop = '1IABET\t79\t166\t107\t382\t87\nPROFESSIONALBETTING\t88\t168\t204\t338\t22\n'
+            self.assertTrue(promotional_graphic(image, header + crop, offset=(230, 97)))
+            self.assertFalse(promotional_graphic(image, header + '1IABET\t79\t166\t107\t382\t87\n', offset=(230, 97)))
+            self.assertFalse(promotional_graphic(image, header + '1IABET\t79\t920\t30\t180\t40\n' + copy))
             noise = np.random.default_rng(29).integers(0, 256, (648, 1152, 3), dtype=np.uint8)
             Image.fromarray(noise).save(image)
             self.assertFalse(promotional_graphic(image, header + logo + copy))

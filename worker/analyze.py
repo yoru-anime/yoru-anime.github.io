@@ -17,9 +17,13 @@ import urllib.request
 from pathlib import Path
 
 BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)[\s‐‑–-]*(?:[xх]|икс|экс)[\s‐‑–-]*(?:bet|bed|bat|вет|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
+SPOKEN_SHORT_BRAND = re.compile(r"(?<!\w)1[\s‐‑–-]*[xх][\s‐‑–-]*[bб](?!\w)", re.I)
 COMMERCIAL = re.compile(r"промокод|бонус|букмекер|ставк|регистр|выигрыш|фрибет|депозит|коэффициент|переходи|ссылк|promo|bonus|betting|register", re.I)
 PROMOTIONAL_COPY = re.compile(r"один клик|одно движение.+одно нажатие|одно прикосновение.+одна любовь|сложная работа.+люблю простые вещи", re.I)
-CAMPAIGN_FRAGMENT = re.compile(r"(?:(?:одно (?:движение|нажатие|прикосновение)|одна любовь|один клик)[\s,.!?…]*)+", re.I)
+CAMPAIGN_FRAGMENT = re.compile(r"(?:(?:одно (?:движение|нажати[ея]|прикосновение)|одна любовь|один клик)[\s,.!?…]*)+", re.I)
+OCR_BRAND = re.compile(r"(?<!\w)[1il|][\s‐‑–-]*[xх][\s‐‑–-]*(?:bet|вет|бет)(?!\w)", re.I)
+OCR_CARD_BRAND = re.compile(r"(?<!\w)1IA[BS]ET(?!\w)", re.I)
+OCR_COPY = re.compile(r"(?<!\w)(?:промокод\w*|бонус\w*|букмекер\w*|фрибет\w*|депозит\w*|bonus\w*|promo\w*|betting)(?!\w)", re.I)
 
 
 def campaign_copy(text):
@@ -28,6 +32,10 @@ def campaign_copy(text):
 
 def commercial_speech(text):
     return bool(COMMERCIAL.search(text) or BRAND.search(text) or campaign_copy(text))
+
+
+def spoken_brand(text):
+    return bool(BRAND.search(text) or SPOKEN_SHORT_BRAND.search(text) and len(COMMERCIAL.findall(text)) >= 2)
 
 
 def run(arguments, timeout=1200):
@@ -297,7 +305,7 @@ def subtitle_cues(transcript, words):
 def spoken_ads(transcript, words, duration):
     ads = []
     for index, cue in enumerate(transcript):
-        if not BRAND.search(cue['text']):
+        if not spoken_brand(cue['text']):
             continue
         start, end = cue['startAt'], cue['endAt']
         if not (COMMERCIAL.search(cue['text']) or campaign_copy(cue['text'])):
@@ -347,9 +355,13 @@ def merge_ads(ads):
 
 
 def advertising_text(text):
-    words = [row['text'] for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip() and float(row.get('conf', '-1')) >= 60]
-    joined = ' '.join(words)
-    return bool(BRAND.search(joined) and COMMERCIAL.search(joined))
+    rows = [row for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip()]
+    joined = ' '.join(row['text'] for row in rows if float(row.get('conf', '-1')) >= 60)
+    logo = ' '.join(row['text'] for row in rows if float(row.get('conf', '-1')) >= 40)
+    # Compression can turn the logo's 1 into I or ruin the logo entirely.
+    # Two clear advertising terms also justify rechecking the audio. Neither
+    # route supplies playback actions: those still require recognized speech.
+    return bool(COMMERCIAL.search(joined) and (BRAND.search(logo) or OCR_BRAND.search(logo)) or len(OCR_COPY.findall(joined)) >= 2)
 
 
 def visual_ad_regions(video, duration, directory):
@@ -373,7 +385,7 @@ def visual_ad_regions(video, duration, directory):
     return regions
 
 
-def promotional_graphic(image, text):
+def promotional_graphic(image, text, offset=(0, 0)):
     """A large central logo and advertising copy; corner watermarks do not pass."""
     from PIL import Image
     import numpy as np
@@ -383,7 +395,7 @@ def promotional_graphic(image, text):
         edges = [(np.abs(np.diff(pixels, axis=axis)).max(axis=2) > 25).mean() for axis in (0, 1)]
         flat = sum(edges) / len(edges) < .08
     words = [row for row in csv.DictReader(io.StringIO(text), delimiter='\t') if row.get('text', '').strip() and float(row.get('conf', '-1')) >= 60]
-    central = any(BRAND.search(row['text']) and int(row['width']) > width * .25 and int(row['height']) > height * .06 and height * .15 < int(row['top']) < height * .8 for row in words)
+    central = any((BRAND.search(row['text']) or OCR_BRAND.search(row['text']) or OCR_CARD_BRAND.search(row['text'])) and int(row['width']) > width * .25 and int(row['height']) > height * .06 and height * .15 < int(row['top']) + offset[1] < height * .8 for row in words)
     copy = COMMERCIAL.search(' '.join(row['text'] for row in words))
     return bool(central and flat and copy)
 
@@ -393,7 +405,20 @@ def ocr_frame(video, second, directory):
     run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', str(second),
         '-i', str(video), '-vf', 'scale=1152:-2', '-frames:v', '1', str(image)], timeout=30)
     text = run(['tesseract', str(image), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
-    return promotional_graphic(image, text)
+    if promotional_graphic(image, text):
+        return True
+    if not COMMERCIAL.search(text):
+        return False
+    # Sparse-page OCR can discard a large stylized logo as an illustration.
+    # Retry its central region while retaining coordinates and flatness checks
+    # relative to the original image, so a corner watermark still cannot pass.
+    from PIL import Image
+    cropped = directory / 'card.png'
+    with Image.open(image) as picture:
+        box = (int(picture.width * .2), int(picture.height * .15), int(picture.width * .8), int(picture.height * .6))
+        picture.crop(box).save(cropped)
+    text = run(['tesseract', str(cropped), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+    return promotional_graphic(image, text, offset=box[:2])
 
 
 def distinguish_insertions(video, ads, duration, directory, transcript=()):
@@ -473,7 +498,11 @@ def process(job, backend, directory, model):
         ads.extend(spoken_ads(extra_transcript, extra_words, duration))
     print('Checking advertising speech and full-screen insertions.', flush=True)
     ads = distinguish_insertions(video, merge_ads(ads), duration, directory, transcript)
-    return {'version': 5, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
+    for ad in ads:
+        print(json.dumps({'advertising': ad}), flush=True)
+        if ad['startAt'] < 4 and ad['action'] != 'skip':
+            print(json.dumps({'unconfirmedPrerollSpeech': [cue for cue in transcript if cue['startAt'] < ad['endAt']]}), flush=True)
+    return {'version': 6, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
 
 
 def main():
