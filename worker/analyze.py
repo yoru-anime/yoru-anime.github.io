@@ -9,12 +9,14 @@ import re
 import subprocess
 import tempfile
 import time
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from ocr import prepare_models
 
 BRAND = re.compile(r"(?<!\w)(?:1|one|один|ван|уан)[\s‐‑–-]*(?:[xх]|икс|экс)[\s‐‑–-]*(?:bet|bed|bat|вет|бет|бэт|бэд)(?!\w)|(?<!\w)икс\s*бет(?!\w)", re.I)
 SPOKEN_SHORT_BRAND = re.compile(r"(?<!\w)1[\s‐‑–-]*[xх][\s‐‑–-]*[bб](?!\w)", re.I)
@@ -47,6 +49,16 @@ def run(arguments, timeout=1200):
         detail = ' | '.join(detail.splitlines()[-5:])[-1500:]
         raise RuntimeError(f"{Path(arguments[0]).name} failed (exit {result.returncode}): {detail}")
     return result.stdout
+
+
+@lru_cache(maxsize=1)
+def ocr_data():
+    return prepare_models()
+
+
+def ocr_text(image):
+    return run(['tesseract', str(image), 'stdout', '--tessdata-dir', str(ocr_data()),
+        '-l', 'eng+rus', '--oem', '1', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
 
 
 def api(backend, secret, action, body):
@@ -373,7 +385,7 @@ def visual_ad_regions(video, duration, directory):
         '-vf', f'fps=1/{step},scale=1152:-2', str(frames / '%05d.png')])
     regions = []
     for index, image in enumerate(sorted(frames.glob('*.png'))):
-        text = run(['tesseract', str(image), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+        text = ocr_text(image)
         if not advertising_text(text):
             continue
         # The fps filter samples around the center of each ten-second interval.
@@ -404,7 +416,7 @@ def ocr_frame(video, second, directory):
     image = directory / 'frame.png'
     run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', str(second),
         '-i', str(video), '-vf', 'scale=1152:-2', '-frames:v', '1', str(image)], timeout=30)
-    text = run(['tesseract', str(image), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+    text = ocr_text(image)
     if promotional_graphic(image, text):
         return True
     if not COMMERCIAL.search(text):
@@ -417,7 +429,7 @@ def ocr_frame(video, second, directory):
     with Image.open(image) as picture:
         box = (int(picture.width * .2), int(picture.height * .15), int(picture.width * .8), int(picture.height * .6))
         picture.crop(box).save(cropped)
-    text = run(['tesseract', str(cropped), 'stdout', '-l', 'eng+rus', '--psm', '11', 'tsv'], timeout=30).decode('utf-8')
+    text = ocr_text(cropped)
     return promotional_graphic(image, text, offset=box[:2])
 
 
@@ -502,7 +514,7 @@ def process(job, backend, directory, model):
         print(json.dumps({'advertising': ad}), flush=True)
         if ad['startAt'] < 4 and ad['action'] != 'skip':
             print(json.dumps({'unconfirmedPrerollSpeech': [cue for cue in transcript if cue['startAt'] < ad['endAt']]}), flush=True)
-    return {'version': 6, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
+    return {'version': 7, 'duration': duration, 'opening': opening, 'ending': ending, 'ads': ads, 'transcript': subtitle_cues(transcript, words)}
 
 
 def main():
@@ -514,6 +526,8 @@ def main():
     secret = os.environ['YORU_ANALYSIS_SECRET']
     if urllib.parse.urlsplit(backend).scheme != 'https':
         raise ValueError('HTTPS backend required')
+    # Validate OCR weights before leasing work; distro defaults differ in accuracy.
+    ocr_data()
     seed_key = ''
     if args.seed:
         alias, provider, number = args.seed.split(':')

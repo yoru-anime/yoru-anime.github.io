@@ -132,7 +132,7 @@ class AnalysisTest(unittest.TestCase):
                         (root / 'advertising-frames' / f'{index:05d}.png').touch()
                     return b''
                 return (header + brand + (bonus if Path(args[1]).stem in ('00002', '00003') else '')).encode()
-            with patch('analyze.run', side_effect=execute):
+            with patch('analyze.run', side_effect=execute), patch('analyze.ocr_data', return_value=root):
                 self.assertEqual(visual_ad_regions(Path('video.mp4'), 40, root), [(0, 40)])
         ads = spoken_ads([{'startAt': 12, 'endAt': 18, 'text': 'Бонус по промокоду в один икс бет.'}], [], 100)
         combined = merge_ads([dict(ads[0], startAt=15, endAt=20), *ads])

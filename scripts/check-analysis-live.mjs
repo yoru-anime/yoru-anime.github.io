@@ -13,12 +13,20 @@ const provider = process.env.YORU_TEST_PROVIDER || 'anidub';
 const episode = Number(process.env.YORU_TEST_EPISODE || 2);
 const output = path.join(ROOT, 'verification');
 await mkdir(output, { recursive: true });
-const report = { site, alias, provider, episode, checks: [], errors: [], startedAt: new Date().toISOString() };
+const report = { site, alias, provider, episode, checks: [], errors: [], dataResponses: [], networkErrors: [], startedAt: new Date().toISOString() };
 const check = (name, details = {}) => { report.checks.push({ name, ...details }); console.log(`OK ${name}`); };
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
 const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
 page.on('pageerror', error => report.errors.push(error.message));
+page.on('response', response => {
+  const url = new URL(response.url());
+  if (url.pathname.startsWith('/data/')) report.dataResponses.push({ path: url.pathname, status: response.status() });
+});
+page.on('requestfailed', request => {
+  const url = new URL(request.url());
+  report.networkErrors.push({ path: url.pathname.startsWith('/media/') ? '/media/[signed]' : url.pathname, error: request.failure()?.errorText });
+});
 try {
   await page.goto(`${site}/#/watch/${encodeURIComponent(alias)}?episode=${episode}&voice=${encodeURIComponent(provider)}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelector('#age-form') || typeof state !== 'undefined' && state.player?.hls, null, { timeout: 50_000 });
@@ -121,6 +129,10 @@ try {
 } catch (error) {
   report.success = false;
   report.error = error.stack;
+  report.page = await page.evaluate(() => ({ route: location.hash, text: document.querySelector('#main')?.innerText,
+    player: typeof state !== 'undefined' && state.player ? { provider: state.player.provider, loading: state.player.loading,
+      readyState: state.player.video.readyState, mediaError: state.player.video.error?.message } : null })).catch(() => null);
+  await page.screenshot({ path: path.join(output, 'analysis-live-failure.png'), fullPage: true }).catch(() => {});
   console.error(error);
   process.exitCode = 1;
 } finally {
