@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions, subtitle_cues, transcribe, advertising_text, merge_ads, visual_ad_regions
+from analyze import spoken_ads, repeated_section, verify_duration, download_playlist, promotional_graphic, distinguish_insertions, subtitle_cues, transcribe, advertising_text, merge_ads, visual_ad_regions, main
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
@@ -12,6 +12,29 @@ from types import SimpleNamespace
 
 
 class AnalysisTest(unittest.TestCase):
+    def test_obsolete_queue_entries_do_not_consume_the_episode_budget(self):
+        responses = iter([{'job': None, 'superseded': True}] * 3 + [
+            {'job': {'key': 'current-key', 'lease': 'lease', 'alias': 'dreamcast-1', 'provider': 'dreamcast', 'number': 1}},
+        ])
+        actions = []
+        def worker_api(backend, secret, action, body):
+            actions.append(action)
+            return next(responses) if action == 'claim' else {}
+        result = {'duration': 1440, 'opening': None, 'ending': None, 'ads': [], 'transcript': []}
+        with patch('sys.argv', ['analyze.py', '--jobs', '1']), patch.dict(os.environ, {'YORU_ANALYSIS_SECRET': 'secret'}), patch('analyze.ocr_data'), patch('analyze.api', side_effect=worker_api), patch('analyze.process', return_value=result) as process:
+            with patch.dict(sys.modules, {'faster_whisper': SimpleNamespace(WhisperModel=lambda *args, **options: object())}):
+                main()
+        self.assertEqual(actions, ['preload', 'claim', 'claim', 'claim', 'claim', 'complete'])
+        self.assertEqual(process.call_count, 1)
+
+    def test_obsolete_queue_cleanup_has_a_bound_without_leasing_unlimited_work(self):
+        def worker_api(backend, secret, action, body):
+            return {'job': None, 'superseded': True} if action == 'claim' else {}
+        with patch('sys.argv', ['analyze.py', '--jobs', '3']), patch.dict(os.environ, {'YORU_ANALYSIS_SECRET': 'secret'}), patch('analyze.ocr_data'), patch('analyze.api', side_effect=worker_api) as api, patch('analyze.process') as process:
+            main()
+        self.assertEqual(sum(call.args[2] == 'claim' for call in api.call_args_list), 12)
+        process.assert_not_called()
+
     def test_commercial_speech_does_not_extend_into_story_dialogue(self):
         cues = [
             {'startAt': 1, 'endAt': 3, 'text': 'Они уже идут к воротам.'},

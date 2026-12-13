@@ -544,20 +544,27 @@ def main():
             print(f'Preloading {provider} unavailable; continuing existing jobs.', flush=True)
     model = None
     failures = 0
-    for _ in range(min(3, max(1, args.jobs))):
+    attempted, superseded = 0, 0
+    while attempted < min(3, max(1, args.jobs)):
         response = api(backend, secret, 'claim', {'key': seed_key} if seed_key else {})
         seed_key = ''
         job = response.get('job')
         if not job:
             if response.get('superseded'):
                 print('Obsolete analysis identity replaced by the current episode version.', flush=True)
+                superseded += 1
+                if superseded >= 12:
+                    print('Obsolete queue cleanup limit reached; continuing on the next run.', flush=True)
+                    break
                 continue
             if response.get('retryable'):
+                attempted += 1
                 failures += 1
                 print('Episode source unavailable during claim; queued for a later retry.', flush=True)
                 continue
             print('No available analysis job.', flush=True)
             break
+        attempted += 1
         print(f"Analyzing {job['alias']} / {job['provider']} / episode {job['number']}", flush=True)
         try:
             if model is None:
