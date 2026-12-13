@@ -9,10 +9,11 @@ import { readDeployment } from '../lib/deployment.mjs';
 const deployment = await readDeployment();
 const site = process.env.SITE_URL || deployment.siteOrigin;
 const staged = process.env.YORU_TEST_STAGE_PAGES === '1';
+const simulatedReleaseOutage = process.env.YORU_TEST_ANILIBRIA_OUTAGE === '1';
 const output = path.join(ROOT, 'verification');
-const name = `release-recovery-${staged ? 'staged' : 'live'}`;
+const name = `release-recovery-${simulatedReleaseOutage ? 'outage-' : ''}${staged ? 'staged' : 'live'}`;
 await mkdir(output, { recursive: true });
-const report = { site, backend: deployment.backendOrigin, staged, startedAt: new Date().toISOString(), checks: [], browserErrors: [], dataResponses: [], networkErrors: [] };
+const report = { site, backend: deployment.backendOrigin, staged, simulatedReleaseOutage, startedAt: new Date().toISOString(), checks: [], browserErrors: [], dataResponses: [], networkErrors: [] };
 const check = (message, details = {}) => { report.checks.push({ message, ...details }); console.log(`OK ${message}`); };
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
@@ -36,7 +37,13 @@ page.on('response', response => {
 });
 page.on('requestfailed', request => report.networkErrors.push({ path: new URL(request.url()).pathname.startsWith('/media/') ? '/media/[signed]' : new URL(request.url()).pathname, error: request.failure()?.errorText }));
 const alias = 'sousou-no-frieren';
+if (simulatedReleaseOutage) {
+  await context.route(`${deployment.backendOrigin}/data/release/${alias}*`, route => route.fulfill({
+    status: 502, json: { error: 'Проверка временной недоступности AniLibria.' },
+  }));
+}
 const ready = (provider, episode) => page.waitForFunction(({ provider, episode }) => {
+  if (typeof state === 'undefined') return false;
   const player = state.player, video = player?.video;
   return player?.provider === provider && player.episode?.number === episode && !player.loading && video.readyState >= 3 && video.videoWidth >= 854 && video.currentTime > 2 && video.webkitAudioDecodedByteCount > 0;
 }, { provider, episode }, { timeout: 90_000 });
@@ -70,6 +77,7 @@ try {
   await page.goto(`${site}/#/anime/${alias}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelector('#detail-dialog .release-recovery, #detail-voice-select'), null, { timeout: 50_000 });
   report.recoveredDetails = Boolean(await page.locator('#detail-dialog .release-recovery').count());
+  if (simulatedReleaseOutage) assert.equal(report.recoveredDetails, true, 'The failed release must open independent studio recovery.');
   if (report.recoveredDetails) {
     await page.locator('#detail-dialog .release-alternative').filter({ hasText: 'Dream Cast' }).waitFor({ timeout: 30_000 });
     assert.match(await page.locator('#detail-dialog .detail-copy h2').innerText(), /Фрирен/);
@@ -80,7 +88,7 @@ try {
       assert.equal(await page.evaluate(() => { const dialog = document.querySelector('#detail-dialog'); return dialog.scrollWidth > dialog.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth + 1 || [...dialog.querySelectorAll('.release-alternative')].some(button => button.scrollWidth > button.clientWidth + 1); }), false, `Recovery overflow at ${width}`);
       if ([390, 1440].includes(width)) await page.screenshot({ path: path.join(output, `${name}-${width}.png`), animations: 'disabled' });
     }
-    check('The real AniLibria failure retains Frieren details and independently finds the same season at other studios', { alternatives: await page.locator('#detail-dialog .release-alternative').allTextContents() });
+    check(`${simulatedReleaseOutage ? 'A simulated' : 'The real'} AniLibria failure retains Frieren details and independently finds the same season at other studios`, { alternatives: await page.locator('#detail-dialog .release-alternative').allTextContents() });
   }
   await openStudioDetail('dreamcast');
   await page.locator('#detail-dialog .episode-number[data-episode="2"]').click();
@@ -93,6 +101,7 @@ try {
   await page.evaluate(() => navigate('/watch/sousou-no-frieren?episode=2&voice=anilibria'));
   await page.waitForFunction(alias => document.querySelector('#main .release-recovery') || state.player?.release.alias === alias && document.querySelector('#voice-select'), alias, { timeout: 50_000 });
   report.recoveredPlayback = Boolean(await page.locator('#main .release-recovery').count());
+  if (simulatedReleaseOutage) assert.equal(report.recoveredPlayback, true, 'Playback must offer another studio when the original release fails.');
   if (report.recoveredPlayback) {
     const alternative = page.locator('#main .release-alternative').filter({ hasText: 'AniDUB' });
     await alternative.waitFor({ timeout: 30_000 });

@@ -100,6 +100,12 @@ try {
     assert.ok(analysis.ads.some(ad => ad.action === 'mute' && ad.startAt >= 108 && ad.startAt < 112 && ad.endAt > 116 && ad.endAt < 120), 'The independently spoken promotion during the opening must be muted to its recognized end.');
     assert.ok(!analysis.ads.some(ad => ad.action === 'skip' && ad.startAt < 1500 && ad.endAt > 1480), 'A promotional banner over the story must never turn its scene into an advertising skip.');
     assert.ok(analysis.opening && analysis.opening.startAt >= 30 && analysis.opening.endAt > 119 && analysis.opening.endAt < 122, 'The matching opening must end before the first story scene.');
+    await page.evaluate(() => { state.player.video.muted = false; state.player.video.currentTime = 1490; });
+    await page.waitForFunction(() => !state.player.video.seeking && Math.abs(state.player.video.currentTime - 1490) < .3, null, { timeout: 20_000 });
+    if (!analysis.ads.some(ad => ad.action === 'mute' && ad.startAt <= 1490 && ad.endAt > 1490)) {
+      assert.equal(await page.evaluate(() => state.player.video.muted || Boolean(state.player.adMute)), false);
+    }
+    check('The late visual banner preserves its actual story scene and applies only confirmed speech muting');
   }
   const alternative = await page.locator('#voice-select option:enabled').evaluateAll((options, provider) => options.find(option => option.value !== provider)?.value, provider);
   if (alternative) {
