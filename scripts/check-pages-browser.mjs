@@ -22,7 +22,7 @@ const backendIP = process.env.YORU_TEST_BACKEND_IP || '';
 if (backendIP && (!live || isIP(backendIP) !== 4)) throw new Error('YORU_TEST_BACKEND_IP requires a live site and an IPv4 address.');
 const temporaryRoot = path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode');
 const directory = await mkdtemp(path.join(temporaryRoot, 'yoru-pages-check-'));
-const report = { site, backend, live, staged, hosted, backendIP: backendIP || null, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [] };
+const report = { site, backend, live, staged, hosted, backendIP: backendIP || null, startedAt: new Date().toISOString(), checks: [], browserErrors: [], misplacedRequests: [], networkErrors: [], dataResponses: [] };
 const username = `pages_${randomBytes(6).toString('hex')}`;
 const password = randomBytes(24).toString('base64url');
 const watchAlias = process.env.YORU_TEST_ALIAS || 'sousou-no-frieren';
@@ -80,6 +80,15 @@ try {
   const first = await newContext({ viewport: { width: 1440, height: 1000 }, locale: 'ru-RU' });
   const page = await first.newPage();
   page.on('pageerror', error => report.browserErrors.push(error.message));
+  page.on('response', response => {
+    const url = new URL(response.url());
+    if (url.pathname.startsWith('/data/')) report.dataResponses.push({ path: url.pathname, provider: url.searchParams.get('provider'), status: response.status() });
+    if (response.status() >= 400) report.networkErrors.push({ path: url.pathname.startsWith('/media/') ? '/media/[signed]' : url.pathname, status: response.status() });
+  });
+  page.on('requestfailed', request => {
+    const url = new URL(request.url());
+    report.networkErrors.push({ path: url.pathname.startsWith('/media/') ? '/media/[signed]' : url.pathname, error: request.failure()?.errorText });
+  });
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.origin === site && /^\/(?:data|account|media)\//.test(url.pathname)) report.misplacedRequests.push(url.pathname);
@@ -194,6 +203,11 @@ try {
 } catch (error) {
   report.success = false;
   report.error = error.stack;
+  const failedPage = browser?.contexts()[0]?.pages()[0];
+  report.status = await failedPage?.evaluate(() => ({ route: location.hash, text: document.querySelector('#player-status')?.innerText || document.querySelector('#age-form')?.innerText,
+    player: typeof state !== 'undefined' && state.player ? { provider: state.player.provider, loading: state.player.loading, awaitingVoice: state.player.awaitingVoice,
+      readyState: state.player.video.readyState, time: state.player.video.currentTime, paused: state.player.video.paused, error: state.player.video.error?.message } : null })).catch(() => null);
+  await failedPage?.screenshot({ path: path.join(output, `${reportName}-failure.png`), fullPage: true }).catch(() => {});
   console.error(error);
   process.exitCode = 1;
 } finally {

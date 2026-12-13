@@ -45,7 +45,17 @@ test('public source follows only trusted anime redirects and bounds redirect loo
     return new Response(null, { status: 302, headers: { location: '/anime/catalog' } });
   });
   await assert.rejects(() => fetchPage('/anime/catalog'), /временно не отвечает/);
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 16);
+});
+
+test('public source reaches the remaining trusted host when the first three are unavailable', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const url = new URL(value); calls.push(url.href);
+    return url.hostname === 'anilibria.top' ? new Response('verified remaining host') : new Response(null, { status: 502 });
+  });
+  assert.equal(await fetchPage('/anime/catalog?search=Frieren'), 'verified remaining host');
+  assert.deepEqual(calls, ['www.aniliberty.top', 'aniliberty.top', 'www.anilibria.top', 'anilibria.top'].map(host => `https://${host}/anime/catalog?search=Frieren`));
 });
 
 test('normalizes catalog posters, genres and completed series', () => {

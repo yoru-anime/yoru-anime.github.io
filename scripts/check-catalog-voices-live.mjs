@@ -60,6 +60,7 @@ async function catalogCard(provider = '') {
   return result;
 }
 const ready = provider => page.waitForFunction(expected => {
+  if (typeof state === 'undefined') return false;
   const player = state.player, video = player?.video;
   return player?.provider === expected && !player.loading && video.readyState >= 3 && video.videoWidth >= 854 && video.currentTime > 2 && video.webkitAudioDecodedByteCount > 0;
 }, provider, { timeout: 90_000 });
@@ -67,14 +68,14 @@ const playback = () => page.evaluate(() => {
   const p = state.player, v = p.video;
   return { provider: p.provider, episode: p.episode.number, width: v.videoWidth, height: v.videoHeight, audio: v.webkitAudioDecodedByteCount, frames: v.getVideoPlaybackQuality().totalVideoFrames, position: v.currentTime, paused: v.paused };
 });
-async function confirmAgeIfRequired() {
-  await page.waitForFunction(() => document.querySelector('#age-form') || state.player?.hls, null, { timeout: 45_000 });
+async function confirmAgeIfRequired(provider) {
+  await page.waitForFunction(expected => document.querySelector('#age-form') || state.player?.provider === expected && state.player.hls, provider, { timeout: 45_000 });
   if (!await page.locator('#age-form').count()) return;
   assert.equal(await page.locator('video').count(), 0);
   await page.locator('[name=birthDate]').fill('1990-01-01');
   await page.locator('[name=confirmed]').check();
   await page.locator('#age-form button').click();
-  await page.waitForFunction(() => !document.querySelector('#age-form') && state.player?.hls, null, { timeout: 45_000 });
+  await page.waitForFunction(expected => !document.querySelector('#age-form') && state.player?.provider === expected && state.player.hls, provider, { timeout: 45_000 });
   check('The public age gate confirms adulthood before initializing restricted video');
 }
 try {
@@ -103,7 +104,7 @@ try {
       check('The catalog studio filter and card controls fit 320–1440px');
     }
     await card().locator('.catalog-watch').click();
-    await confirmAgeIfRequired();
+    await confirmAgeIfRequired(provider);
     await ready(provider);
     assert.match(page.url(), new RegExp(`voice=${provider}`));
     check(`${provider}: the catalog launches real video and audio in the selected studio`, await playback());
@@ -111,7 +112,7 @@ try {
     if (provider === 'dreamcast') {
       await page.locator('#voice-select option[value=anidub]:enabled').waitFor({ state: 'attached', timeout: 60_000 });
       await page.locator('#voice-select').selectOption('anidub');
-      await confirmAgeIfRequired();
+      await confirmAgeIfRequired('anidub');
       await ready('anidub');
       await page.waitForFunction(() => parseRoute().params.get('voice') === 'anidub');
       await page.reload({ waitUntil: 'domcontentloaded' });
